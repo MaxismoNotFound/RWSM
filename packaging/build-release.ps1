@@ -2,12 +2,11 @@
 #
 # Builds dist\WSM-<ver>-win64\ (and a .zip of it): everything a clean Windows PC needs to set up
 # the macOS runtime and run Mac apps, and nothing from this machine (no runtime disk, no apps
-# list, no browser cache, no keys). macOS itself is never shipped: setup downloads it from Apple
+# list, no keys). macOS itself is never shipped: setup downloads it from Apple
 # on the user's PC.
 #
 # Layout (paths the code resolves relative to the install root):
 #   bin\                      wsm.exe, wsmd.exe, WsmManager.exe, wsmlaunch.exe
-#   ui\                       the WSM library and setup wizard
 #   src\wsm-guest\...         scripts WSM copies into macOS (install, trim, shrink, first boot)
 #   cache\cargo\bin\          reims-ctl.exe + reims-util.exe (runtime owner, OpenCore builder)
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
@@ -32,11 +31,11 @@ function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeD
     if ($LASTEXITCODE -ge 8) { throw "copy failed: $from -> $to (robocopy $LASTEXITCODE)" }
 }
 
-# Fresh stage every time: an old stage once picked up a WebView2 browser cache.
+# Fresh stage every time: an old one may hold files this version doesn't have.
 $distRoot = [IO.Path]::GetFullPath((Join-Path $root 'dist')) + [IO.Path]::DirectorySeparatorChar
 if (-not [IO.Path]::GetFullPath($stage).StartsWith($distRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Stage must remain inside dist' }
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\ui", "$stage\licenses" | Out-Null
+New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\licenses" | Out-Null
 
 # 1. WSM itself.
 foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe') {
@@ -44,7 +43,6 @@ foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe') {
     if (-not (Test-Path $p)) { throw "missing $exe - build first (cmake --build build\native)" }
     Copy-Item $p "$stage\bin\" -Force
 }
-Copy-Dir (Join-Path $root 'src\wsm-manager') "$stage\ui"
 foreach ($d in 'agent', 'provision', 'macos27') {
     Copy-Dir (Join-Path $root "src\wsm-guest\$d") "$stage\src\wsm-guest\$d"
 }

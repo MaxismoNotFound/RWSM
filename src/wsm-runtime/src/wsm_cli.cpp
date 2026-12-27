@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
     std::string cmd = argv[1];
 
     if (cmd == "snap-manager" && argc >= 3) {
-        // Dev aid: captures the WSM Manager window (including WebView2 content) to a BMP.
+        // Dev aid: captures the WSM Manager window to a BMP.
         HWND h = FindWindowW(L"WsmNativeManagerWindow", nullptr);
         if (!h) { std::cerr << "WSM window not found\n"; return 1; }
         ShowWindow(h, SW_RESTORE); SetForegroundWindow(h); Sleep(500);

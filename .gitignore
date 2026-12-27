@@ -36,10 +36,8 @@ runtime/config/local*.json
 *.exe
 *.msi
 
-# Node / Electron / Web UI
-node_modules/
-src/wsm-manager/dist/
-src/wsm-manager/out/
+# Rust
+target/
 
 # Python
 __pycache__/

@@ -22,3 +22,4 @@ add_subdirectory(src/wsm-runtime)
 
 enable_testing()
 add_subdirectory(tests)
+add_test(NAME wsm_manager_tests COMMAND ${WSM_MANAGER_TEST})

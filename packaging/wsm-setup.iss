@@ -42,6 +42,11 @@ RestartApplications=no
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+; Versions before the native window served it from ui\ and kept a browser cache.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\ui"
+Type: filesandordirs; Name: "{app}\cache\webview2"
+
 #ifndef UpgradeSmokeTest
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
@@ -373,6 +378,9 @@ begin
     if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'WSM', RunValue) and
        (Pos(Lowercase(ExpandConstant('{app}')), Lowercase(RunValue)) > 0) then
       RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'WSM');
+    // The language chosen in WSM's window.
+    RegDeleteValue(HKCU, 'Software\WSM', 'Language');
+    RegDeleteKeyIfEmpty(HKCU, 'Software\WSM');
   end;
   if CurUninstallStep = usPostUninstall then begin
     // Caches and logs are no one's data: they go even when the runtime stays.

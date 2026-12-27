@@ -928,10 +928,6 @@ int main() {
             return 1;
         }
     }
-    const std::string ui_dir = std::filesystem::exists(wsm_root + "\\src\\wsm-manager\\index.html")
-        ? (wsm_root + "\\src\\wsm-manager")
-        : (wsm_root + "\\ui");
-
     wsm::core::VmManager vm;
     wsm::core::VmConfig vm_cfg;
     wsm::core::compute_recommended_guest_resources(vm_cfg.vcpus, vm_cfg.ram_mb);
@@ -1518,14 +1514,6 @@ int main() {
             resp = http_response(403, "Forbidden", "{\"ok\":false,\"error\":\"forbidden\"}");
         } else if (method == "OPTIONS") {
             resp = http_response(204, "No Content", "");
-        } else if (method == "GET" && (path == "/" || path == "/index.html")) {
-            std::string html = read_file_text(ui_dir + "\\index.html");
-            resp = html.empty() ? http_response(404, "Not Found", "UI not found", "text/plain")
-                                : http_response(200, "OK", html, "text/html; charset=utf-8");
-        } else if (method == "GET" && (path == "/setup" || path == "/setup.html")) {
-            std::string html = read_file_text(ui_dir + "\\setup.html");
-            resp = html.empty() ? http_response(404, "Not Found", "Setup not found", "text/plain")
-                                : http_response(200, "OK", html, "text/html; charset=utf-8");
         } else if ((method == "GET" && path == "/api/usb/devices") ||
                    (method == "POST" && (path == "/api/usb/attach" || path == "/api/usb/detach"))) {
             if (method == "GET") {
@@ -1654,22 +1642,6 @@ int main() {
             std::string err = safe ? "" : "Bad runtime name.";
             if (safe && provisioner.repair_first_boot(vm_name, port, err)) resp = http_response(200, "OK", "{\"ok\":true}");
             else resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(err) + "\"}");
-        } else if (method == "GET" && path.rfind("/ui/", 0) == 0 &&
-                   path.find("..") == std::string::npos && path.find('\\') == std::string::npos &&
-                   std::filesystem::is_regular_file(ui_dir + "\\" + path.substr(4))) {
-            // Any file of the UI folder (styles, scripts, images), typed by extension.
-            std::string name = path.substr(4);
-            std::ifstream f(ui_dir + "\\" + name, std::ios::binary);
-            std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            auto ext = std::filesystem::path(name).extension().string();
-            const char* ct = ext == ".css" ? "text/css; charset=utf-8"
-                           : ext == ".js" ? "application/javascript; charset=utf-8"
-                           : ext == ".png" ? "image/png"
-                           : ext == ".svg" ? "image/svg+xml"
-                           : ext == ".webp" ? "image/webp" : "application/octet-stream";
-            resp = http_response(200, "OK", data, ct);
-        } else if (method == "GET" && path == "/ui/setup.js") {
-            resp = http_response(200, "OK", read_file_text(ui_dir + "\\setup.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/apps/icon") {
             std::string id = query.rfind("id=", 0) == 0 ? url_decode(query.substr(3)) : "";
             wsm::runtime::AppBundleInfo info;
@@ -1688,10 +1660,6 @@ int main() {
                                  ok ? "diagnostic report saved: " + out : "the diagnostic report couldn't be saved");
             resp = http_response(200, "OK", std::string("{\"ok\":") + (ok ? "true" : "false") +
                                  ",\"path\":\"" + json_escape_str(out) + "\"}");
-        } else if (method == "GET" && path == "/ui/styles.css") {
-            resp = http_response(200, "OK", read_file_text(ui_dir + "\\styles.css"), "text/css; charset=utf-8");
-        } else if (method == "GET" && (path == "/ui/app.js" || path == "/ui/i18n.js")) {
-            resp = http_response(200, "OK", read_file_text(ui_dir + (path == "/ui/i18n.js" ? "\\i18n.js" : "\\app.js")), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/health") {
             resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.1.0\",\"service\":\"wsmd\"}");
         } else if (method == "GET" && path == "/api/share") {

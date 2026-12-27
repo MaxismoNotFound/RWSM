@@ -127,7 +127,7 @@ Save your Mac documents, then uninstall WSM from **Settings > Apps > Installed a
 
 - stops the macOS runtime and closes WSM;
 - removes WSM's program files, its Start menu and Desktop shortcuts, the shortcut of every Mac app, taskbar pins of WSM and of Mac apps, its `.dmg`, `.pkg` and `.app` file associations and its startup entry;
-- removes what WSM keeps outside its folder: the copy of the runtime's SSH key in `%LOCALAPPDATA%\WSM`, and its streamed frame, update downloads and diagnostic reports in `%TEMP%`, as well as its logs and the WSM window's browser cache;
+- removes what WSM keeps outside its folder: the copy of the runtime's SSH key in `%LOCALAPPDATA%\WSM`, and its streamed frame, update downloads and diagnostic reports in `%TEMP%`, as well as its logs and the language chosen in its window;
 - asks whether to delete the macOS runtime as well (macOS, the Mac apps in it, their documents and the downloaded installer). Choose **No** to keep it for a later installation in the same folder; a silent uninstall always keeps it.
 
 WSM installs no Windows service, scheduled task or driver, and writes only to your user account (`HKCU`). Windows Hypervisor Platform stays on; turn it off in **Turn Windows features on or off** if nothing else uses it.
@@ -202,7 +202,7 @@ macOS applications
 - `src/wsm-core` — host checks and runtime management.
 - `src/wsm-runtime` — background service, app management, setup and streaming.
 - `src/wsm-compositor` — Windows window composition.
-- `src/wsm-manager` — setup wizard and app library interface.
+- `src/wsm-manager` — setup wizard, app library and settings: a Rust program with native Windows controls.
 - `src/wsm-guest` and `src/wsm-guest-agent` — guest-side scripts and integration.
 - `src/wsm-services` and `src/wsm-proto` — services and shared protocol definitions.
 - `tests` — core tests; `packaging` — release packaging.
@@ -269,13 +269,13 @@ WSM installs macOS Tahoe (26). **macOS 27** is experimental: on a working Tahoe 
 
 ## Building from source
 
-The native components use C++20, CMake, MSVC and WebView2. Extract the Microsoft.Web.WebView2 SDK into `third_party/webview2`, or configure `-DWSM_WEBVIEW2_DIR=<SDK directory>`. The Windows CI workflow documents a pinned SDK version and builds the native targets with selected headless tests. Release packaging additionally needs the prepared runtime binaries and firmware; CI does not prove that real macOS installation or app/device workflows work.
+The native components use C++20, CMake and MSVC; WSM's window is written in Rust with Windows' own controls. CMake builds both. The Windows CI workflow builds the native targets with selected headless tests. Release packaging additionally needs the prepared runtime binaries and firmware; CI does not prove that real macOS installation or app/device workflows work.
 
 What you need:
 
 - Visual Studio 2022 or later (or its Build Tools) with **Desktop development with C++** (MSVC v143 or later and a Windows 10/11 SDK);
 - CMake 3.25 or later;
-- the Microsoft.Web.WebView2 NuGet package, at the version `.github/workflows/ci.yml` pins, extracted into `third_party/webview2`.
+- [Rust](https://rustup.rs) (stable, `x86_64-pc-windows-msvc`); the first build downloads the crates that `Cargo.lock` pins.
 
 ```powershell
 cmake -S . -B build/native -G "Visual Studio 17 2022" -A x64
