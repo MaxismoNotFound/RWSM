@@ -1,0 +1,27 @@
+[package]
+name = "rwsm-manager"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+license = "Apache-2.0"
+description = "RWSM's WinUI window (setup, app library, settings)"
+
+[[bin]]
+name = "RwsmManager"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+rwsm-runtime = { path = "../rwsm-runtime" }
+windows-reactor = "=0.101.0"
+
+[dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation", "Win32_Globalization", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Time",
+    "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+windows-reactor-setup = "=0.101.0"

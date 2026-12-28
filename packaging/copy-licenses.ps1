@@ -12,7 +12,8 @@ $required = @(
     'LICENSES/third-party/LGPL-3.0.txt', 'LICENSES/third-party/QEMU-COPYING.txt',
     'LICENSES/third-party/QEMU-LICENSE.txt', 'LICENSES/third-party/reims-vgpu-NOTICE.txt',
     'LICENSES/third-party/metal2vulkan-NOTICE.txt', 'LICENSES/third-party/maclator-LICENSE.txt',
-    'LICENSES/third-party/rebar-LICENSE.txt', 'LICENSES/third-party/Rust-crates-LICENSES.txt'
+    'LICENSES/third-party/rebar-LICENSE.txt', 'LICENSES/third-party/Rust-crates-LICENSES.txt',
+    'LICENSES/third-party/WebView2-LICENSE.txt'
 )
 foreach ($relative in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $Root $relative) -PathType Leaf)) {

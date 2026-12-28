@@ -27,7 +27,7 @@
 26|Wyłącz
 27|Wybudź
 28|Uruchamiaj z systemem Windows
-29|Automatycznie uruchamiaj WSM i jego środowisko po zalogowaniu.
+29|Automatycznie uruchamiaj RWSM i jego środowisko po zalogowaniu.
 30|Wył.
 31|Wł.
 32|Tryb
@@ -90,8 +90,8 @@
 89|Trwa dodawanie innej aplikacji. Chwileczkę.
 90|Przygotowywanie
 91|Instalowanie…
-92|Usługa w tle WSM nie odpowiada. Zamknij WSM i otwórz go ponownie.
-93|Skonfiguruj WSM
+92|Usługa w tle RWSM nie odpowiada. Zamknij RWSM i otwórz go ponownie.
+93|Skonfiguruj RWSM
 94|Teraz kilka minut, a potem aplikacje Mac po prostu się otwierają.
 95|Kroki konfiguracji
 96|Witaj
@@ -99,7 +99,7 @@
 98|Instalacja
 99|macOS działa w tle. Widzisz tylko swoje aplikacje.
 100|Aplikacje Mac jak u siebie w Windows
-101|WSM po cichu dodaje do tego komputera środowisko macOS. Zainstaluj aplikację Mac raz, a otworzy się jak każda aplikacja Windows.
+101|RWSM po cichu dodaje do tego komputera środowisko macOS. Zainstaluj aplikację Mac raz, a otworzy się jak każda aplikacja Windows.
 102|Własne okno
 103|Każda aplikacja na Twoim pulpicie, nigdy ekran Maca.
 104|Start i pasek zadań
@@ -130,7 +130,7 @@
 129| minut. Korzystaj dalej z komputera; niech będzie podłączony do zasilania i nie usypia.
 130|Wybierając Zainstaluj, akceptujesz
 131|Umowę licencyjną oprogramowania macOS firmy Apple
-132|WSM pobiera macOS bezpośrednio od Apple i nigdy go nie rozpowszechnia.
+132|RWSM pobiera macOS bezpośrednio od Apple i nigdy go nie rozpowszechnia.
 133|Platforma funkcji Hypervisor systemu Windows jest niedostępna. Włącz ją w Funkcjach systemu Windows i uruchom ponownie Windows. Jeśli nadal nie działa, sprawdź wirtualizację w BIOS/UEFI i czy hiperwizor Windows może się uruchomić.
 134|Sprawdź ponownie
 135|Instalowanie środowiska macOS
@@ -144,8 +144,8 @@
 143|Ostatnie poprawki
 144|Pracuję
 145|Wszystko gotowe
-146|Środowisko macOS jest gotowe. Otwórz dowolny plik .dmg, .pkg lub .zip albo upuść go na WSM, a zainstaluje się z ikoną na pulpicie.
-147|Otwórz WSM
+146|Środowisko macOS jest gotowe. Otwórz dowolny plik .dmg, .pkg lub .zip albo upuść go na RWSM, a zainstaluje się z ikoną na pulpicie.
+147|Otwórz RWSM
 148|Spróbuj ponownie
 149|Zapisz raport diagnostyczny
 150|Konfiguracja została zatrzymana.
@@ -156,16 +156,16 @@
 155|Hasło jest niedostępne.
 156|Hasło zostało zmienione.
 157|Nie można zmienić hasła.
-158|Upuść pliki na okno WSM, aby je zainstalować.
+158|Upuść pliki na okno RWSM, aby je zainstalować.
 159|Nie można zainstalować aplikacji.
 160|Nie znaleziono urządzeń USB Apple.
 161|Odłącz
 162|Połącz
 163|Nie można zmienić połączenia USB.
 164|Nie można wyświetlić listy urządzeń USB.
-165|Otwórz WSM Manager, aby zobaczyć hasło środowiska.
+165|Otwórz RWSM Manager, aby zobaczyć hasło środowiska.
 166|Hasła nie są zgodne.
-167|Otwórz WSM Manager, aby zmienić hasło.
+167|Otwórz RWSM Manager, aby zmienić hasło.
 168|Zmienianie hasła…
 169|Nie można wyłączyć środowiska.
 170|Nie można odczytać ustawień uruchamiania.
@@ -173,7 +173,7 @@
 172|Szukanie urządzeń USB Apple…
 173|Obsługa USB jest niedostępna.
 174|Nie można tego zaplanować. Spróbuj ponownie.
-175|WSM zwolni miejsce, gdy następnym razem przez kilka minut nie będzie otwarta żadna aplikacja Mac.
+175|RWSM zwolni miejsce, gdy następnym razem przez kilka minut nie będzie otwarta żadna aplikacja Mac.
 176|Aplikacje Mac są na dysku twardym (
 177|), więc będą uruchamiać się powoli. Na dysku SSD uruchamiają się w kilka sekund.
 178| dodano do Twoich aplikacji.
@@ -185,6 +185,9 @@
 184|Gotowe · 
 185|Zainstaluj aplikację
 186|Język
+189|Anuluj
+190|OK
+191|Język tego okna.
 d0|Miejsce środowiska: $1
 d1|Dodaj $1 do swoich aplikacji
 d2|$1 nie może się otworzyć.
@@ -198,3 +201,30 @@ d9|Instalowanie środowiska · $1%
 d10|Około $1
 d11|Raport zapisano w $1
 d12|Aplikacje: $1
+192|Aplikacje
+193|Folder
+194|1 aplikacja
+195|Nowy folder
+196|Dodaj do folderu
+197|Usuń z folderu
+198|Usuń folder
+199|Nazwa folderu
+200|Tryb Mac
+201|Nie udało się zapisać folderów.
+202|Otwieranie biurka Maca. Naciśnij F11 lub Alt+Enter, aby wyjść z trybu Mac.
+203|Zatrzymaj po zamknięciu
+204|Po zamknięciu tego okna, gdy nie jest otwarta żadna aplikacja Mac, wyłącza macOS i zatrzymuje RWSM w tle. Następna aplikacja otworzy się wolniej.
+205|Przywróć domyślne aplikacje
+206|Dostępna jest nowa wersja RWSM
+207|Pomiń tę wersję
+208|Na razie zignoruj
+209|Co nowego
+210|Dla tej wersji nie opublikowano informacji o zmianach.
+211|Podczas aktualizacji macOS zostanie wyłączony, a RWSM zamknięty. Najpierw zapisz pracę w aplikacjach Mac.
+212|Nie udało się uruchomić aktualizacji.
+213|Instalowanie aktualizacji. RWSM otworzy się ponownie po zakończeniu.
+214|Edytuj aplikacje
+215|Gotowe
+216|Ukryte aplikacje
+217|Pokaż ponownie
+218|Brak ukrytych aplikacji

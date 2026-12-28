@@ -8,8 +8,8 @@ index ae19d60..7e5f5d9 100644
              .wMaxPacketSize        = 8,
 -            .bInterval             = 7, /* 2 ^ (8-1) * 125 usecs = 8 ms */
 +            /*
-+             * WSM (local): 1 ms, as the tablet. At 8 ms each key change
-+             * waited up to 8 ms for the next poll, and WSM had to space key
++             * RWSM (local): 1 ms, as the tablet. At 8 ms each key change
++             * waited up to 8 ms for the next poll, and RWSM had to space key
 +             * changes 10 ms apart so none was lost.
 +             */
 +            .bInterval             = 4, /* 2 ^ (4-1) * 125 usecs = 1 ms */

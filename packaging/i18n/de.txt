@@ -12,7 +12,7 @@
 11|Sie können Ihren PC währenddessen normal verwenden
 12|Mac-Apps
 13|Laufzeitumgebung wird geprüft…
-14|App installieren
+14|Eine App installieren
 15|Einstellungen
 16|Installierte Apps
 17|Ihre erste Mac-App hinzufügen
@@ -27,7 +27,7 @@
 26|Herunterfahren
 27|Aufwecken
 28|Mit Windows starten
-29|WSM und die Laufzeitumgebung bei der Anmeldung automatisch starten.
+29|RWSM und die Laufzeitumgebung bei der Anmeldung automatisch starten.
 30|Aus
 31|Ein
 32|Modus
@@ -90,8 +90,8 @@
 89|Eine andere App wird gerade hinzugefügt. Einen Moment.
 90|Wird vorbereitet
 91|Wird installiert…
-92|Der Hintergrunddienst von WSM antwortet nicht. Schließen Sie WSM und öffnen Sie es erneut.
-93|WSM einrichten
+92|Der Hintergrunddienst von RWSM antwortet nicht. Schließen Sie RWSM und öffnen Sie es erneut.
+93|RWSM einrichten
 94|Jetzt ein paar Minuten, danach öffnen sich Mac-Apps einfach.
 95|Einrichtungsschritte
 96|Willkommen
@@ -99,7 +99,7 @@
 98|Installieren
 99|macOS läuft im Hintergrund. Sie sehen nur Ihre Apps.
 100|Mac-Apps, zu Hause unter Windows
-101|WSM fügt diesem PC unauffällig eine macOS-Laufzeitumgebung hinzu. Installieren Sie eine Mac-App einmal, und sie öffnet sich wie jede Windows-App.
+101|RWSM fügt diesem PC unauffällig eine macOS-Laufzeitumgebung hinzu. Installieren Sie eine Mac-App einmal, und sie öffnet sich wie jede Windows-App.
 102|Ein eigenes Fenster
 103|Jede App auf Ihrem Desktop, nie ein Mac-Bildschirm.
 104|Start und Taskleiste
@@ -130,7 +130,7 @@
 129| Minuten. Nutzen Sie Ihren PC weiter; lassen Sie ihn am Strom und wach.
 130|Mit Installieren stimmen Sie Apples
 131|macOS-Softwarelizenzvertrag zu
-132|WSM lädt macOS direkt von Apple herunter und verbreitet es nie weiter.
+132|RWSM lädt macOS direkt von Apple herunter und verbreitet es nie weiter.
 133|Windows Hypervisor Platform ist nicht verfügbar. Aktivieren Sie sie unter Windows-Features und starten Sie Windows neu. Funktioniert es dann immer noch nicht, prüfen Sie die Virtualisierung im BIOS/UEFI und ob der Windows-Hypervisor starten kann.
 134|Erneut prüfen
 135|macOS-Laufzeitumgebung wird installiert
@@ -144,8 +144,8 @@
 143|Letzte Schritte
 144|In Arbeit
 145|Alles bereit
-146|Die macOS-Laufzeitumgebung ist bereit. Öffnen Sie eine .dmg-, .pkg- oder .zip-Datei oder legen Sie sie auf WSM ab, und sie wird mit einem Desktopsymbol installiert.
-147|WSM öffnen
+146|Die macOS-Laufzeitumgebung ist bereit. Öffnen Sie eine .dmg-, .pkg- oder .zip-Datei oder legen Sie sie auf RWSM ab, und sie wird mit einem Desktopsymbol installiert.
+147|RWSM öffnen
 148|Erneut versuchen
 149|Diagnosebericht speichern
 150|Einrichtung angehalten.
@@ -156,16 +156,16 @@
 155|Passwort nicht verfügbar.
 156|Passwort aktualisiert.
 157|Das Passwort konnte nicht geändert werden.
-158|Legen Sie Dateien auf dem WSM-Fenster ab, um sie zu installieren.
+158|Legen Sie Dateien auf dem RWSM-Fenster ab, um sie zu installieren.
 159|Die App konnte nicht installiert werden.
 160|Keine Apple-USB-Geräte gefunden.
 161|Trennen
 162|Verbinden
 163|USB-Verbindung konnte nicht geändert werden.
 164|USB-Geräte konnten nicht aufgelistet werden.
-165|Öffnen Sie WSM Manager, um das Passwort der Laufzeitumgebung zu sehen.
+165|Öffnen Sie RWSM Manager, um das Passwort der Laufzeitumgebung zu sehen.
 166|Die Passwörter stimmen nicht überein.
-167|Öffnen Sie WSM Manager, um das Passwort zu ändern.
+167|Öffnen Sie RWSM Manager, um das Passwort zu ändern.
 168|Passwort wird geändert…
 169|Die Laufzeitumgebung konnte nicht heruntergefahren werden.
 170|Starteinstellungen konnten nicht gelesen werden.
@@ -173,7 +173,7 @@
 172|Suche nach Apple-USB-Geräten…
 173|USB-Unterstützung ist nicht verfügbar.
 174|Konnte nicht geplant werden. Versuchen Sie es erneut.
-175|WSM gibt Speicherplatz frei, sobald einige Minuten lang keine Mac-App geöffnet ist.
+175|RWSM gibt Speicherplatz frei, sobald einige Minuten lang keine Mac-App geöffnet ist.
 176|Mac-Apps liegen auf einer Festplatte (
 177|), daher starten sie langsam. Auf einer SSD starten sie in Sekunden.
 178| wurde zu Ihren Apps hinzugefügt.
@@ -185,6 +185,9 @@
 184|Bereit · 
 185|App installieren
 186|Sprache
+189|Abbrechen
+190|OK
+191|Die Sprache dieses Fensters.
 d0|Speicherort der Laufzeitumgebung: $1
 d1|$1 zu Ihren Apps hinzufügen
 d2|$1 konnte nicht geöffnet werden.
@@ -198,3 +201,30 @@ d9|Laufzeitumgebung wird installiert · $1%
 d10|Etwa $1
 d11|Bericht gespeichert unter $1
 d12|$1 Apps
+192|Apps
+193|Ordner
+194|1 App
+195|Neuer Ordner
+196|Zu Ordner hinzufügen
+197|Aus Ordner entfernen
+198|Ordner löschen
+199|Ordnername
+200|Mac-Modus
+201|Die Ordner konnten nicht gespeichert werden.
+202|Der Mac-Schreibtisch wird geöffnet. Mit F11 oder Alt+Eingabe den Mac-Modus verlassen.
+203|Beim Schließen beenden
+204|Wenn du dieses Fenster schließt und keine Mac-App geöffnet ist, macOS herunterfahren und RWSM im Hintergrund beenden. Die nächste App braucht länger zum Öffnen.
+205|Standard-Apps wiederherstellen
+206|Eine neue Version von RWSM ist verfügbar
+207|Diese Version überspringen
+208|Vorerst ignorieren
+209|Neuigkeiten
+210|Für diese Version wurden keine Versionshinweise veröffentlicht.
+211|Während des Updates wird macOS heruntergefahren und RWSM geschlossen. Sichere zuerst deine Arbeit in Mac-Apps.
+212|Das Update konnte nicht gestartet werden.
+213|Das Update wird installiert. RWSM öffnet sich danach wieder.
+214|Apps bearbeiten
+215|Fertig
+216|Ausgeblendete Apps
+217|Wieder einblenden
+218|Keine ausgeblendeten Apps

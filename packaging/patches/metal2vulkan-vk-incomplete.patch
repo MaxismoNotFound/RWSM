@@ -19,7 +19,7 @@ index 86ea85bb8..722ff4eae 100644
  
 +    /// `vkEnumeratePhysicalDevices`, taking `VK_INCOMPLETE` as "more to come" from either call.
 +    /// ash's own loop takes it from the second call alone; the implicit layers of hybrid laptops
-+    /// (an AMD iGPU and an NVIDIA GPU: Ryzen 9 5800HX with an RTX 3080, WSM issue #161) answered
++    /// (an AMD iGPU and an NVIDIA GPU: Ryzen 9 5800HX with an RTX 3080) answered
 +    /// the count query with it, and QEMU exited before macOS started. Where it never settles,
 +    /// the GPUs read so far are taken: a partial list still holds a GPU to run on.
 +    fn enumerate_raw(&self) -> Result<Vec<vk::PhysicalDevice>, Error> {

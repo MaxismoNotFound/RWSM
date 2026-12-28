@@ -1,3 +1,8 @@
+RWSM — Rust Windows Subsystem for macOS
+https://github.com/MaxismoNotFound/RWSM
+
+RWSM is a modified version of WSM:
+
 WSM — Windows Subsystem for macOS
 Copyright 2026 mxhm11cr and WSM contributors
 https://github.com/mxhm11cr/WSM
@@ -12,9 +17,11 @@ copyright holders. See THIRD_PARTY_NOTICES.md and LICENSES/third-party/.
 In particular, this license does not relicense QEMU, reims-vgpu,
 metal2vulkan, maclator, rebar, the Rust crates or their dependencies.
 
-This is a modified version of WSM: its web interface (src/wsm-manager) was
-replaced with a native Windows one, and the service, build, packaging and
-documentation were changed to match.
+Changes from WSM: its web interface (src/rwsm-manager) was replaced with a
+native WinUI 3 one, its C++ service, command line and launcher (src/rwsm-runtime)
+were rewritten, all in Rust, the product was renamed to RWSM, updates come from
+the RWSM repository, and the build, packaging, translations and documentation
+were changed to match.
 
 macOS, application interfaces shown in screenshots/videos, trademarks and
 community-contributed media are not licensed as WSM source code by this

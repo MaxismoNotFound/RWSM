@@ -8,7 +8,7 @@ body:
       value: |
         Search existing reports first. Preserve logs/screens before retrying if possible.
         Review attachments for private data. Never upload passwords, tokens, SSH keys or runtime disks.
-        See [diagnostic instructions](https://github.com/mxhm11cr/WSM/blob/main/SUPPORT.md).
+        See [diagnostic instructions](https://github.com/MaxismoNotFound/RWSM/blob/main/SUPPORT.md).
   - type: checkboxes
     id: searched
     attributes:
@@ -19,8 +19,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: WSM version and download source
-      placeholder: "Example: 0.2.5, GitHub release installer"
+      label: RWSM version and download source
+      placeholder: "Example: 0.2.9, GitHub release installer"
     validations:
       required: true
   - type: textarea
@@ -37,7 +37,7 @@ body:
       options:
         - Fresh macOS setup
         - Retry or resume after a failed setup
-        - Upgrade of an existing WSM installation
+        - Upgrade of an existing RWSM installation
         - Other or unsure
     validations:
       required: true
@@ -59,7 +59,7 @@ body:
     id: provision
     attributes:
       label: provision.log
-      description: Attach <WSM root>/logs/provision.log, paste relevant text, or explain why the log is unavailable. Do not just paste a screenshot of the progress percentage.
+      description: Attach <RWSM root>/logs/provision.log, paste relevant text, or explain why the log is unavailable. Do not just paste a screenshot of the progress percentage.
     validations:
       required: true
   - type: textarea
@@ -72,5 +72,5 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: Additional WSM diagnostic report or screenshots
-      description: Attach WSM-diagnostics-*.txt and related images if available. Review private information first.
+      label: Additional RWSM diagnostic report or screenshots
+      description: Attach RWSM-diagnostics-*.txt and related images if available. Review private information first.
