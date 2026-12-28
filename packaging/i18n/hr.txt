@@ -27,7 +27,7 @@
 26|Isključi
 27|Probudi
 28|Pokreni s Windowsom
-29|Automatski pokreni WSM i runtime kad se prijavite.
+29|Automatski pokreni RWSM i runtime kad se prijavite.
 30|Isključeno
 31|Uključeno
 32|Način rada
@@ -90,8 +90,8 @@
 89|Druga aplikacija se dodaje. Trenutak.
 90|Priprema
 91|Instaliranje…
-92|Pozadinska usluga WSM-a ne odgovara. Zatvorite i ponovno otvorite WSM.
-93|Postavljanje WSM-a
+92|Pozadinska usluga RWSM-a ne odgovara. Zatvorite i ponovno otvorite RWSM.
+93|Postavljanje RWSM-a
 94|Nekoliko minuta sada, a zatim se Mac aplikacije jednostavno otvaraju.
 95|Koraci postavljanja
 96|Dobrodošli
@@ -99,7 +99,7 @@
 98|Instalacija
 99|macOS radi u pozadini. Vidite samo svoje aplikacije.
 100|Mac aplikacije, kao kod kuće na Windowsu
-101|WSM tiho dodaje macOS runtime ovom računalu. Instalirajte Mac aplikaciju jednom i otvara se kao bilo koja Windows aplikacija.
+101|RWSM tiho dodaje macOS runtime ovom računalu. Instalirajte Mac aplikaciju jednom i otvara se kao bilo koja Windows aplikacija.
 102|Vlastiti prozor
 103|Svaka aplikacija na vašoj radnoj površini, nikad Mac zaslon.
 104|Start i programska traka
@@ -130,7 +130,7 @@
 129| minuta. Nastavite koristiti računalo; neka bude priključeno na napajanje i budno.
 130|Odabirom Instaliraj prihvaćate Appleov
 131|Ugovor o licenci za softver macOS
-132|WSM preuzima macOS izravno od Applea i nikad ga ne distribuira dalje.
+132|RWSM preuzima macOS izravno od Applea i nikad ga ne distribuira dalje.
 133|Windows Hypervisor Platform nije dostupan. Uključite ga u Windows značajkama i ponovno pokrenite Windows. Ako i dalje ne radi, provjerite virtualizaciju u BIOS-u/UEFI-ju i može li se pokrenuti Windows hipervizor.
 134|Provjeri ponovno
 135|Instalacija macOS runtimea
@@ -144,8 +144,8 @@
 143|Završni detalji
 144|Radim
 145|Sve je spremno
-146|macOS runtime je spreman. Otvorite bilo koju .dmg, .pkg ili .zip datoteku ili je ispustite na WSM i instalirat će se s ikonom na radnoj površini.
-147|Otvori WSM
+146|macOS runtime je spreman. Otvorite bilo koju .dmg, .pkg ili .zip datoteku ili je ispustite na RWSM i instalirat će se s ikonom na radnoj površini.
+147|Otvori RWSM
 148|Pokušaj ponovno
 149|Spremi dijagnostičko izvješće
 150|Postavljanje je zaustavljeno.
@@ -156,16 +156,16 @@
 155|Lozinka nije dostupna.
 156|Lozinka je ažurirana.
 157|Lozinku nije moguće promijeniti.
-158|Ispustite datoteke na prozor WSM-a da biste ih instalirali.
+158|Ispustite datoteke na prozor RWSM-a da biste ih instalirali.
 159|Nije moguće instalirati aplikaciju.
 160|Nije pronađen nijedan Apple USB uređaj.
 161|Odspoji
 162|Spoji
 163|Nije moguće promijeniti USB vezu.
 164|Nije moguće dohvatiti popis USB uređaja.
-165|Otvorite WSM Manager da vidite lozinku runtimea.
+165|Otvorite RWSM Manager da vidite lozinku runtimea.
 166|Lozinke se ne podudaraju.
-167|Otvorite WSM Manager da promijenite lozinku.
+167|Otvorite RWSM Manager da promijenite lozinku.
 168|Mijenjanje lozinke…
 169|Nije moguće isključiti runtime.
 170|Nije moguće pročitati postavke pokretanja.
@@ -173,7 +173,7 @@
 172|Traženje Apple USB uređaja…
 173|USB podrška nije dostupna.
 174|Nije moguće zakazati. Pokušajte ponovno.
-175|WSM će osloboditi prostor kad sljedeći put nijedna Mac aplikacija nije otvorena nekoliko minuta.
+175|RWSM će osloboditi prostor kad sljedeći put nijedna Mac aplikacija nije otvorena nekoliko minuta.
 176|Mac aplikacije su na tvrdom disku (
 177|), pa će se sporo pokretati. Na SSD-u se pokreću za nekoliko sekundi.
 178| je dodana u vaše aplikacije.
@@ -185,6 +185,9 @@
 184|Spremno · 
 185|Instaliraj aplikaciju
 186|Jezik
+189|Odustani
+190|U redu
+191|Jezik ovog prozora.
 d0|Pohrana runtimea: $1
 d1|Dodaj $1 u svoje aplikacije
 d2|$1 nije moguće otvoriti.
@@ -198,3 +201,30 @@ d9|Instalacija runtimea · $1%
 d10|Oko $1
 d11|Izvješće spremljeno u $1
 d12|Aplikacija: $1
+192|Aplikacije
+193|Mapa
+194|1 aplikacija
+195|Nova mapa
+196|Dodaj u mapu
+197|Ukloni iz mape
+198|Izbriši mapu
+199|Naziv mape
+200|Mac način
+201|Mape nije moguće spremiti.
+202|Otvara se Mac radna površina. Pritisnite F11 ili Alt+Enter za izlaz iz Mac načina.
+203|Zaustavi kad se zatvori
+204|Kada zatvorite ovaj prozor i nijedna Mac aplikacija nije otvorena, isključi macOS i zaustavi RWSM u pozadini. Sljedeća aplikacija otvara se sporije.
+205|Vrati zadane aplikacije
+206|Dostupna je nova verzija RWSM-a
+207|Preskoči ovu verziju
+208|Zasad zanemari
+209|Što je novo
+210|Za ovu verziju nisu objavljene bilješke o izdanju.
+211|Tijekom ažuriranja macOS se gasi, a RWSM se zatvara. Najprije spremite rad u Mac aplikacijama.
+212|Ažuriranje nije moguće pokrenuti.
+213|Instalira se ažuriranje. RWSM će se ponovno otvoriti kad završi.
+214|Uredi aplikacije
+215|Gotovo
+216|Skrivene aplikacije
+217|Ponovno prikaži
+218|Nema skrivenih aplikacija

@@ -1,14 +1,13 @@
-# WSM release packager.
+# RWSM release packager.
 #
-# Builds dist\WSM-<ver>-win64\ (and a .zip of it): everything a clean Windows PC needs to set up
+# Builds dist\RWSM-<ver>-win64\ (and a .zip of it): everything a clean Windows PC needs to set up
 # the macOS runtime and run Mac apps, and nothing from this machine (no runtime disk, no apps
-# list, no browser cache, no keys). macOS itself is never shipped: setup downloads it from Apple
+# list, no keys). macOS itself is never shipped: setup downloads it from Apple
 # on the user's PC.
 #
 # Layout (paths the code resolves relative to the install root):
-#   bin\                      wsm.exe, wsmd.exe, WsmManager.exe, wsmlaunch.exe
-#   ui\                       the WSM library and setup wizard
-#   src\wsm-guest\...         scripts WSM copies into macOS (install, trim, shrink, first boot)
+#   bin\                      rwsm.exe, rwsmd.exe, RwsmManager.exe, rwsmlaunch.exe, and WinUI for the window
+#   src\rwsm-guest\...         scripts RWSM copies into macOS (install, trim, shrink, first boot)
 #   cache\cargo\bin\          reims-ctl.exe + reims-util.exe (runtime owner, OpenCore builder)
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
 #   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
@@ -18,10 +17,10 @@ param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
 if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') { throw 'Invalid package version' }
-$stage = Join-Path $root "dist\WSM-$Version-win64"
-$zip   = Join-Path $root "dist\WSM-$Version-win64.zip"
+$stage = Join-Path $root "dist\RWSM-$Version-win64"
+$zip   = Join-Path $root "dist\RWSM-$Version-win64.zip"
 $strip = Join-Path $root "toolchains\msys64\clang64\bin\llvm-strip.exe"
-if (-not $BinDir) { $BinDir = Join-Path $root 'build\native\bin' }
+if (-not $BinDir) { $BinDir = Join-Path $root 'build\native\bin\Release' }
 
 function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeDirs = @()) {
     New-Item -ItemType Directory -Force -Path $to | Out-Null
@@ -32,21 +31,29 @@ function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeD
     if ($LASTEXITCODE -ge 8) { throw "copy failed: $from -> $to (robocopy $LASTEXITCODE)" }
 }
 
-# Fresh stage every time: an old stage once picked up a WebView2 browser cache.
+# Fresh stage every time: an old one may hold files this version doesn't have.
 $distRoot = [IO.Path]::GetFullPath((Join-Path $root 'dist')) + [IO.Path]::DirectorySeparatorChar
 if (-not [IO.Path]::GetFullPath($stage).StartsWith($distRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Stage must remain inside dist' }
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\ui", "$stage\licenses" | Out-Null
+New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\licenses" | Out-Null
 
-# 1. WSM itself.
-foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe') {
+# 1. RWSM itself, and the WinUI libraries, resources and texts its window needs.
+foreach ($exe in 'rwsm.exe', 'rwsmd.exe', 'RwsmManager.exe', 'rwsmlaunch.exe') {
     $p = Join-Path $BinDir $exe
     if (-not (Test-Path $p)) { throw "missing $exe - build first (cmake --build build\native)" }
+    # The package ships no Visual C++ runtime; a plain cargo build would need one.
+    if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($p)) -match 'vcruntime140') { throw "$exe needs the Visual C++ runtime - build with cmake, not cargo alone" }
     Copy-Item $p "$stage\bin\" -Force
 }
-Copy-Dir (Join-Path $root 'src\wsm-manager') "$stage\ui"
+if (-not (Test-Path (Join-Path $BinDir 'Microsoft.UI.Xaml.Controls.pri'))) { throw 'missing WinUI files - build first (cmake --build build\native)' }
+Copy-Item (Join-Path $BinDir '*') "$stage\bin\" -Include '*.dll', '*.pri' -Force
+Copy-Dir (Join-Path $BinDir 'Microsoft.UI.Xaml') "$stage\bin\Microsoft.UI.Xaml"
+foreach ($mui in Get-ChildItem (Join-Path $BinDir '*\*.mui')) {
+    New-Item -ItemType Directory -Force -Path "$stage\bin\$($mui.Directory.Name)" | Out-Null
+    Copy-Item $mui.FullName "$stage\bin\$($mui.Directory.Name)\" -Force
+}
 foreach ($d in 'agent', 'provision', 'macos27') {
-    Copy-Dir (Join-Path $root "src\wsm-guest\$d") "$stage\src\wsm-guest\$d"
+    Copy-Dir (Join-Path $root "src\rwsm-guest\$d") "$stage\src\rwsm-guest\$d"
 }
 
 # 2. The runtime owner.
@@ -67,14 +74,14 @@ $devTools  = @('qemu-system-x86_64w.exe', 'qemu-io.exe', 'qemu-nbd.exe', 'qemu-s
                'elf2dmp.exe', '*.exe.debug-orig', '*.pdb', '*.log', '*.jsonl')
 Copy-Dir $qemu "$stage\runtime\reims-ctl\qemu\current" ($otherCpus + $devTools) @('include')
 # These two files are required by the bundled x86-64 QEMU command line. A package
-# without them starts reims-ctl but fails before the guest is created (issue #38).
+# without them starts reims-ctl but fails before the guest is created.
 foreach ($asset in 'share\kvmvapic.bin', 'share\efi-virtio.rom') {
     $p = Join-Path "$stage\runtime\reims-ctl\qemu\current" $asset
     if (-not (Test-Path $p -PathType Leaf)) { throw "missing required QEMU runtime asset in package: $asset" }
 }
-# The QEMU build must carry WSM's WHPX fixes (nested-virtualization fallback, startup IPIs for
-# the extra vCPUs). 0.2.5 was packaged from an older build without them and failed with
-# "WHPX: Failed to create a virtual processor" on some PCs (issue #138).
+# The QEMU build must carry RWSM's WHPX fixes (nested-virtualization fallback, startup IPIs for
+# the extra vCPUs). A package from an older build without them failed with
+# "WHPX: Failed to create a virtual processor" on some PCs.
 $qexe = [System.IO.File]::ReadAllBytes("$stage\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe")
 $qtext = [System.Text.Encoding]::ASCII.GetString($qexe)
 # QEMU c143c2f437 and later has the nested-virtualization fallback itself, in its own words.

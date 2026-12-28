@@ -27,7 +27,7 @@
 26|Kapat
 27|Uyandır
 28|Windows ile başlat
-29|Oturum açtığınızda WSM'yi ve çalışma ortamını otomatik olarak başlatır.
+29|Oturum açtığınızda RWSM'yi ve çalışma ortamını otomatik olarak başlatır.
 30|Kapalı
 31|Açık
 32|Mod
@@ -90,8 +90,8 @@
 89|Başka bir uygulama ekleniyor. Bir dakika.
 90|Hazırlanıyor
 91|Yükleniyor…
-92|WSM'nin arka plan hizmeti yanıt vermiyor. WSM'yi kapatıp yeniden açın.
-93|WSM'yi kur
+92|RWSM'nin arka plan hizmeti yanıt vermiyor. RWSM'yi kapatıp yeniden açın.
+93|RWSM'yi kur
 94|Birkaç dakika sürer, ardından Mac uygulamaları kolayca açılır.
 95|Kurulum adımları
 96|Hoş geldiniz
@@ -99,7 +99,7 @@
 98|Yükle
 99|macOS arka planda çalışır. Siz yalnızca uygulamalarınızı görürsünüz.
 100|Mac uygulamaları, Windows'ta evinde gibi
-101|WSM bu bilgisayara sessizce bir macOS çalışma ortamı ekler. Bir Mac uygulamasını bir kez yükleyin, her Windows uygulaması gibi açılsın.
+101|RWSM bu bilgisayara sessizce bir macOS çalışma ortamı ekler. Bir Mac uygulamasını bir kez yükleyin, her Windows uygulaması gibi açılsın.
 102|Kendi penceresi
 103|Her uygulama masaüstünüzde, hiçbir zaman bir Mac ekranı olarak değil.
 104|Başlat ve görev çubuğu
@@ -130,7 +130,7 @@
 129| dakika sürer. Bu sırada bilgisayarınızı kullanmaya devam edin; fişte ve açık tutun.
 130|Yükle'yi seçerek şunu kabul etmiş olursunuz:
 131|Apple macOS Yazılım Lisans Sözleşmesi
-132|WSM, macOS'i doğrudan Apple'dan indirir ve hiçbir zaman yeniden dağıtmaz.
+132|RWSM, macOS'i doğrudan Apple'dan indirir ve hiçbir zaman yeniden dağıtmaz.
 133|Windows Hipervizör Platformu kullanılamıyor. Bunu Windows Özellikleri'nde açın ve Windows'u yeniden başlatın. Yine çalışmazsa BIOS/UEFI'deki sanallaştırmayı denetleyin ve Windows hipervizörünün başlayabildiğinden emin olun.
 134|Yeniden denetle
 135|macOS çalışma ortamı yükleniyor
@@ -144,8 +144,8 @@
 143|Son rötuşlar
 144|Çalışıyor
 145|Her şey hazır
-146|macOS çalışma ortamı hazır. Herhangi bir .dmg, .pkg veya .zip dosyasını açın ya da WSM üzerine bırakın; masaüstünüzde bir simgeyle yüklenir.
-147|WSM'yi aç
+146|macOS çalışma ortamı hazır. Herhangi bir .dmg, .pkg veya .zip dosyasını açın ya da RWSM üzerine bırakın; masaüstünüzde bir simgeyle yüklenir.
+147|RWSM'yi aç
 148|Yeniden dene
 149|Tanılama raporunu kaydet
 150|Kurulum durdu.
@@ -156,16 +156,16 @@
 155|Parola kullanılamıyor.
 156|Parola güncellendi.
 157|Parola değiştirilemedi.
-158|Yüklemek için dosyaları WSM penceresine bırakın.
+158|Yüklemek için dosyaları RWSM penceresine bırakın.
 159|Uygulama yüklenemedi.
 160|Apple USB aygıtı bulunamadı.
 161|Bağlantıyı kes
 162|Bağlan
 163|USB bağlantısı değiştirilemedi.
 164|USB aygıtları listelenemedi.
-165|Çalışma ortamı parolasını görmek için WSM Manager'ı açın.
+165|Çalışma ortamı parolasını görmek için RWSM Manager'ı açın.
 166|Parolalar eşleşmiyor.
-167|Parolayı değiştirmek için WSM Manager'ı açın.
+167|Parolayı değiştirmek için RWSM Manager'ı açın.
 168|Parola değiştiriliyor…
 169|Çalışma ortamı kapatılamadı.
 170|Başlangıç ayarları okunamadı.
@@ -173,7 +173,7 @@
 172|Apple USB aygıtları aranıyor…
 173|USB desteği kullanılamıyor.
 174|Bu zamanlanamadı. Yeniden deneyin.
-175|WSM, hiçbir Mac uygulaması birkaç dakika açık olmadığında bir sonraki sefer yer açacak.
+175|RWSM, hiçbir Mac uygulaması birkaç dakika açık olmadığında bir sonraki sefer yer açacak.
 176|Mac uygulamaları bir sabit diskte (
 177|), bu yüzden yavaş başlarlar. Bir SSD onları saniyeler içinde başlatır.
 178| uygulamalarınıza eklendi.
@@ -185,6 +185,9 @@
 184|Hazır ·
 185|Uygulamayı yükle
 186|Dil
+189|İptal
+190|Tamam
+191|Bu pencerenin dili.
 d0|Çalışma ortamı depolama alanı: $1
 d1|$1 uygulamasını uygulamalarınıza ekle
 d2|$1 açılamadı.
@@ -198,3 +201,30 @@ d9|Çalışma ortamı yükleniyor · $1%
 d10|Yaklaşık $1
 d11|Rapor şuraya kaydedildi: $1
 d12|$1 uygulama
+192|Uygulamalar
+193|Klasör
+194|1 uygulama
+195|Yeni klasör
+196|Klasöre ekle
+197|Klasörden çıkar
+198|Klasörü sil
+199|Klasör adı
+200|Mac modu
+201|Klasörler kaydedilemedi.
+202|Mac masaüstü açılıyor. Mac modundan çıkmak için F11 veya Alt+Enter’a basın.
+203|Kapatınca durdur
+204|Bu pencereyi kapattığınızda açık Mac uygulaması yoksa macOS kapatılır ve arka plandaki RWSM durdurulur. Sonraki uygulamanın açılması daha uzun sürer.
+205|Varsayılan uygulamaları geri yükle
+206|RWSM'nin yeni bir sürümü var
+207|Bu sürümü atla
+208|Şimdilik yoksay
+209|Yenilikler
+210|Bu sürüm için sürüm notu yayımlanmadı.
+211|Güncelleme sırasında macOS kapanır ve RWSM kapatılır. Önce Mac uygulamalarındaki çalışmanızı kaydedin.
+212|Güncelleme başlatılamadı.
+213|Güncelleme yükleniyor. Bittiğinde RWSM yeniden açılır.
+214|Uygulamaları düzenle
+215|Bitti
+216|Gizli uygulamalar
+217|Yeniden göster
+218|Gizli uygulama yok

@@ -1,24 +1,33 @@
 cmake_minimum_required(VERSION 3.25)
-project(WSM VERSION 0.1.0 LANGUAGES C CXX)
+# All programs are Rust (src/Cargo.toml). C is only here because CMake then finds rc.exe, for the icon.
+project(RWSM VERSION 0.1.0 LANGUAGES C)
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+# Compiled with rc.exe directly (the Ninja RC rule passes "-I dir", which this rc rejects).
+set(RWSM_RC "${PROJECT_SOURCE_DIR}/src/rwsm-runtime/rwsm.rc")
+set(RWSM_RES "${CMAKE_BINARY_DIR}/rwsm.res")
+add_custom_command(OUTPUT "${RWSM_RES}"
+    COMMAND "${CMAKE_RC_COMPILER}" /nologo /fo "${RWSM_RES}" "${RWSM_RC}"
+    DEPENDS "${RWSM_RC}" "${PROJECT_SOURCE_DIR}/assets/brand/rwsm.ico"
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/src/rwsm-runtime")
 
-if(MSVC)
-    add_compile_options(/W4 /utf-8 /EHsc /MP)
-    add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-endif()
-
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
-
-add_subdirectory(src/wsm-proto)
-add_subdirectory(src/wsm-core)
-add_subdirectory(src/wsm-compositor)
-add_subdirectory(src/wsm-services)
-add_subdirectory(src/wsm-runtime)
+find_program(CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
+# crt-static: the Visual C++ runtime goes inside the programs, so a PC doesn't need it installed.
+set(RWSM_CARGO "${CMAKE_COMMAND}" -E env "RWSM_RES=${RWSM_RES}" "RUSTFLAGS=-Ctarget-feature=+crt-static" "${CARGO}")
+set(RWSM_CARGO_ARGS --release --locked --manifest-path "${PROJECT_SOURCE_DIR}/src/Cargo.toml" --target-dir "${CMAKE_BINARY_DIR}/cargo")
+set(RWSM_BUILT "${CMAKE_BINARY_DIR}/cargo/release")
+set(RWSM_BIN "${CMAKE_BINARY_DIR}/bin/Release")
+add_custom_target(rwsm_rust ALL
+    COMMAND ${RWSM_CARGO} build ${RWSM_CARGO_ARGS}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${RWSM_BIN}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${RWSM_BUILT}/rwsm.exe" "${RWSM_BUILT}/rwsmd.exe" "${RWSM_BUILT}/rwsmlaunch.exe" "${RWSM_BUILT}/RwsmManager.exe" "${RWSM_BIN}"
+    COMMAND "${CMAKE_COMMAND}" "-DFROM=${RWSM_BUILT}" "-DTO=${RWSM_BIN}" -P "${PROJECT_SOURCE_DIR}/src/rwsm-manager/copy-winui.cmake"
+    DEPENDS "${RWSM_RES}" USES_TERMINAL VERBATIM)
 
 enable_testing()
-add_subdirectory(tests)
+add_test(NAME rwsm_rust_tests COMMAND ${RWSM_CARGO} test ${RWSM_CARGO_ARGS})
+find_program(RWSM_TEST_BASH NAMES bash PATHS "${PROJECT_SOURCE_DIR}/toolchains/msys64/usr/bin" NO_DEFAULT_PATH)
+if(RWSM_TEST_BASH)
+    add_test(NAME rwsm_stage_installer_tests COMMAND "${RWSM_TEST_BASH}"
+        "${PROJECT_SOURCE_DIR}/tests/rwsm-stage-installer-tests.sh"
+        "${PROJECT_SOURCE_DIR}/src/rwsm-guest/provision/rwsm-stage-installer.sh")
+endif()

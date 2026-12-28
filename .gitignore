@@ -1,4 +1,4 @@
-# WSM — Windows Subsystem for macOS
+# RWSM — Windows Subsystem for macOS
 # Keep proprietary Apple software, large images, caches, and build artifacts out of git.
 
 upstream/
@@ -24,6 +24,8 @@ runtime/config/local*.json
 *.vmdk
 *.vhdx
 *.bin
+# Compiled into the service (screens.rs), so it has to be in Git.
+!src/rwsm-runtime/src/setup_screens.bin
 *.fd
 *.rom
 *.pdb
@@ -36,10 +38,8 @@ runtime/config/local*.json
 *.exe
 *.msi
 
-# Node / Electron / Web UI
-node_modules/
-src/wsm-manager/dist/
-src/wsm-manager/out/
+# Rust
+target/
 
 # Python
 __pycache__/
@@ -58,7 +58,7 @@ runtime/config/license-acceptance.json
 runtime/config/runtime-ready.json
 runtime/config/apps.json
 
-# Per-machine runtime state written by wsmd
+# Per-machine runtime state written by rwsmd
 runtime/config/recent-apps.txt
 runtime/config/setup-cleaned
 runtime/config/compact-*
@@ -74,7 +74,7 @@ runtime/config/setup-running
 .claude/
 docs/HANDOFF*.md
 
-# More per-machine runtime state written by wsmd
+# More per-machine runtime state written by rwsmd
 runtime/config/reims-ctl/
 runtime/config/update-checked
 runtime/config/auto-update

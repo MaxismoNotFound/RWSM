@@ -1,0 +1,35 @@
+//! What RWSM's programs share: the service (rwsmd), the command line (rwsm), the app launcher (rwsmlaunch) and the window.
+pub mod api;
+pub mod apps;
+pub mod child;
+pub mod clipboard;
+pub mod compositor;
+pub mod diagnostics;
+pub mod graphics;
+pub mod guest;
+pub mod host;
+pub mod installer;
+pub mod log;
+pub mod macos27;
+pub mod opencore;
+pub mod password;
+pub mod paths;
+pub mod qemu;
+pub mod qmp;
+pub mod reims;
+pub mod runtime;
+pub mod screens;
+pub mod service_port;
+pub mod setup;
+pub mod setup_rules;
+pub mod shell;
+pub mod ssh;
+pub mod storage;
+pub mod streamer;
+pub mod timezone;
+pub mod updater;
+pub mod usb;
+pub mod webdav;
+pub mod win;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

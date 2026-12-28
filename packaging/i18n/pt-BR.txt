@@ -12,7 +12,7 @@
 11|Enquanto isso, você pode usar o PC normalmente
 12|Apps de Mac
 13|Verificando o ambiente…
-14|Instalar app
+14|Instalar um app
 15|Configurações
 16|Apps instalados
 17|Adicione seu primeiro app de Mac
@@ -27,7 +27,7 @@
 26|Desligar
 27|Despertar
 28|Iniciar com o Windows
-29|Iniciar o WSM e seu ambiente automaticamente quando você entrar.
+29|Iniciar o RWSM e seu ambiente automaticamente quando você entrar.
 30|Desativado
 31|Ativado
 32|Modo
@@ -90,8 +90,8 @@
 89|Outro app está sendo adicionado. Um momento.
 90|Preparando
 91|Instalando…
-92|O serviço em segundo plano do WSM não está respondendo. Feche e abra o WSM novamente.
-93|Configurar o WSM
+92|O serviço em segundo plano do RWSM não está respondendo. Feche e abra o RWSM novamente.
+93|Configurar o RWSM
 94|Alguns minutos agora, depois os apps de Mac simplesmente abrem.
 95|Etapas de configuração
 96|Boas-vindas
@@ -99,7 +99,7 @@
 98|Instalar
 99|O macOS roda nos bastidores. Você só vê seus apps.
 100|Apps de Mac, em casa no Windows
-101|O WSM adiciona discretamente um ambiente macOS a este PC. Instale um app de Mac uma vez e ele abre como qualquer app do Windows.
+101|O RWSM adiciona discretamente um ambiente macOS a este PC. Instale um app de Mac uma vez e ele abre como qualquer app do Windows.
 102|Janela própria
 103|Cada app na sua área de trabalho, nunca uma tela de Mac.
 104|Iniciar e barra de tarefas
@@ -130,7 +130,7 @@
 129| minutos. Continue usando o PC; mantenha-o na tomada e ativo.
 130|Ao selecionar Instalar, você concorda com o
 131|Contrato de Licença de Software do macOS da Apple
-132|O WSM baixa o macOS diretamente da Apple e nunca o redistribui.
+132|O RWSM baixa o macOS diretamente da Apple e nunca o redistribui.
 133|A Plataforma do Hipervisor do Windows não está disponível. Ative-a em Recursos do Windows e reinicie o Windows. Se ainda não funcionar, verifique a virtualização no BIOS/UEFI e se o hipervisor do Windows consegue iniciar.
 134|Verificar novamente
 135|Instalando o ambiente do macOS
@@ -144,8 +144,8 @@
 143|Retoques finais
 144|Trabalhando
 145|Tudo pronto
-146|O ambiente do macOS está pronto. Abra qualquer .dmg, .pkg ou .zip, ou solte-o no WSM, e ele será instalado com um ícone na Área de Trabalho.
-147|Abrir o WSM
+146|O ambiente do macOS está pronto. Abra qualquer .dmg, .pkg ou .zip, ou solte-o no RWSM, e ele será instalado com um ícone na Área de Trabalho.
+147|Abrir o RWSM
 148|Tentar novamente
 149|Salvar relatório de diagnóstico
 150|A configuração parou.
@@ -156,16 +156,16 @@
 155|Senha indisponível.
 156|Senha atualizada.
 157|Não foi possível alterar a senha.
-158|Solte arquivos na janela do WSM para instalá-los.
+158|Solte arquivos na janela do RWSM para instalá-los.
 159|Não foi possível instalar o app.
 160|Nenhum dispositivo USB da Apple encontrado.
 161|Desconectar
 162|Conectar
 163|Não foi possível alterar a conexão USB.
 164|Não foi possível listar os dispositivos USB.
-165|Abra o WSM Manager para ver a senha do ambiente.
+165|Abra o RWSM Manager para ver a senha do ambiente.
 166|As senhas não coincidem.
-167|Abra o WSM Manager para alterar a senha.
+167|Abra o RWSM Manager para alterar a senha.
 168|Alterando a senha…
 169|Não foi possível desligar o ambiente.
 170|Não foi possível ler as configurações de inicialização.
@@ -173,7 +173,7 @@
 172|Procurando dispositivos USB da Apple…
 173|O suporte a USB não está disponível.
 174|Não foi possível agendar. Tente novamente.
-175|O WSM vai liberar espaço na próxima vez em que nenhum app de Mac ficar aberto por alguns minutos.
+175|O RWSM vai liberar espaço na próxima vez em que nenhum app de Mac ficar aberto por alguns minutos.
 176|Os apps de Mac estão em um disco rígido (
 177|), então vão iniciar devagar. Em um SSD eles iniciam em segundos.
 178| foi adicionado aos seus apps.
@@ -185,6 +185,9 @@
 184|Pronto · 
 185|Instalar o app
 186|Idioma
+189|Cancelar
+190|OK
+191|O idioma desta janela.
 d0|Armazenamento do ambiente: $1
 d1|Adicionar $1 aos seus apps
 d2|$1 não pôde ser aberto.
@@ -198,3 +201,30 @@ d9|Instalando o ambiente · $1%
 d10|Cerca de $1
 d11|Relatório salvo em $1
 d12|$1 apps
+192|Apps
+193|Pasta
+194|1 app
+195|Nova pasta
+196|Adicionar à pasta
+197|Remover da pasta
+198|Excluir pasta
+199|Nome da pasta
+200|Modo Mac
+201|Não foi possível salvar as pastas.
+202|Abrindo a mesa do Mac. Pressione F11 ou Alt+Enter para sair do modo Mac.
+203|Parar ao fechar
+204|Ao fechar esta janela sem nenhum app do Mac aberto, desliga o macOS e para o RWSM em segundo plano. O próximo app demora mais para abrir.
+205|Restaurar apps padrão
+206|Há uma nova versão do RWSM
+207|Pular esta versão
+208|Ignorar por enquanto
+209|Novidades
+210|Nenhuma nota foi publicada para esta versão.
+211|Durante a atualização, o macOS é desligado e o RWSM fecha. Salve antes seu trabalho nos apps do Mac.
+212|Não foi possível iniciar a atualização.
+213|Instalando a atualização. O RWSM abre novamente quando terminar.
+214|Editar apps
+215|Concluído
+216|Apps ocultos
+217|Mostrar novamente
+218|Nenhum app oculto
