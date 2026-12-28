@@ -78,7 +78,9 @@ To build it, you also need:
 
 ### Installation
 
-Download `RWSM-Setup-<version>.exe` from the [Releases page](https://github.com/MaxismoNotFound/RWSM/releases), and only from there. Until then, build from source:
+Download `RWSM-Setup-<version>.exe` from the [Releases page](https://github.com/MaxismoNotFound/RWSM/releases), and only from there. The installer is not signed yet, so Windows SmartScreen asks before it runs.
+
+To build from source instead:
 
 1. Clone the repo
    ```sh
@@ -110,7 +112,7 @@ macOS signs in as the user `rwsm` with a random password, shown under **Settings
 
 ## Roadmap
 
-- [ ] First release with an installer
+- [x] First release with an installer
 - [ ] Test a complete macOS setup with the Rust programs
 - [ ] Translate the remaining Settings texts
 

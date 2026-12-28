@@ -46,3 +46,11 @@ reims-ctl (cargo install from reims-vgpu 26fbaaa67): reims-ctl-rwsm.patch
     of 99.99.99 as no cap. RWSM's macOS 27 runtime boots from a qcow2 image of its own whose
     kit capped the kexts, which RWSM's 27 build lifts so; without this an update made that image
     new from scratch, without 27's kexts, and macOS 27 no longer started.
+
+reims-util (OpenCore image builder): steelbrain/reims-util at 92ec95fa5cb3, unmodified; reims-ctl's
+  install step installs it. The GPU option ROM and the macOS kexts are the prebuilt files committed
+  in reims-vgpu 26fbaaa67 (firmware/prebuilt, guest/prebuilt), embedded in reims-ctl.
+
+The release binaries are built on Windows with scripts/build-reims-vgpu.ps1 (MSYS2 CLANG64, the Rust
+toolchain reims-vgpu pins). Each release attaches RWSM-<version>-qemu-reims-source.tar.gz: these
+sources with the patches applied. The libraries beside QEMU are listed in MSYS2-LIBRARIES.txt.
