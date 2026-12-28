@@ -12,8 +12,17 @@ add_custom_command(OUTPUT "${RWSM_RES}"
 
 find_program(CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
 # crt-static: the Visual C++ runtime goes inside the programs, so a PC doesn't need it installed.
-set(RWSM_CARGO "${CMAKE_COMMAND}" -E env "RWSM_RES=${RWSM_RES}" "RUSTFLAGS=-Ctarget-feature=+crt-static" "${CARGO}")
-set(RWSM_CARGO_ARGS --release --locked --manifest-path "${PROJECT_SOURCE_DIR}/src/Cargo.toml" --target-dir "${CMAKE_BINARY_DIR}/cargo")
+# The paths are remapped so the programs don't carry the builder's user name. They go in --config, not
+# RUSTFLAGS, which splits at spaces (and would override --config, hence unset).
+set(RWSM_CARGO_HOME "$ENV{CARGO_HOME}")
+if(NOT RWSM_CARGO_HOME)
+    set(RWSM_CARGO_HOME "$ENV{USERPROFILE}/.cargo")
+endif()
+file(TO_NATIVE_PATH "${RWSM_CARGO_HOME}" RWSM_CARGO_HOME)
+file(TO_NATIVE_PATH "${PROJECT_SOURCE_DIR}" RWSM_SOURCE)
+set(RWSM_CARGO "${CMAKE_COMMAND}" -E env --unset=RUSTFLAGS --unset=CARGO_ENCODED_RUSTFLAGS "RWSM_RES=${RWSM_RES}" "${CARGO}")
+set(RWSM_CARGO_ARGS --release --locked --manifest-path "${PROJECT_SOURCE_DIR}/src/Cargo.toml" --target-dir "${CMAKE_BINARY_DIR}/cargo"
+    --config "build.rustflags=['-Ctarget-feature=+crt-static','--remap-path-prefix=${RWSM_CARGO_HOME}=cargo','--remap-path-prefix=${RWSM_SOURCE}=rwsm']")
 set(RWSM_BUILT "${CMAKE_BINARY_DIR}/cargo/release")
 set(RWSM_BIN "${CMAKE_BINARY_DIR}/bin/Release")
 add_custom_target(rwsm_rust ALL
