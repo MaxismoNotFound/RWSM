@@ -1,0 +1,22 @@
+# Phase 0 of docs/rust-vm-engine-plan.md: measurements and proofs. Not part of RWSM's build or release.
+[package]
+name = "rwsm-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[workspace]
+
+[dependencies]
+cranelift-codegen = { version = "0.139", default-features = false, features = ["std", "x86"] }
+cranelift-frontend = "0.139"
+cranelift-native = "0.139"
+rwsm-runtime = { path = "../../src/rwsm-runtime" }
+
+[dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_System_Hypervisor", "Win32_System_Memory", "Win32_System_Threading"]
+
+[profile.release]
+debug = 1
