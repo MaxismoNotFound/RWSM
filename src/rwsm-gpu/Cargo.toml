@@ -1,0 +1,11 @@
+[package]
+name = "rwsm-gpu"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+license = "Apache-2.0"
+description = "RWSM's own GPU: Apple's compiled Metal shaders and drawing work on Vulkan"
+
+[dependencies]
+ash = "0.38"

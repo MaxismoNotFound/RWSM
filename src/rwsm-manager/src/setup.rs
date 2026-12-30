@@ -193,9 +193,6 @@ fn review(a: &App, cx: &Vx, p: &Value) -> Vec<View> {
         HyperlinkButton::new().content(tr("macOS Software License Agreement")).margin(Thickness::xy(-11.0, 0.0)).navigate_uri(LICENSE).expect("a valid address").into(),
         small("RWSM downloads macOS directly from Apple and never redistributes it.").into(),
     ]).into());
-    if p.b("emulated") {
-        page.push(ui::notice(InfoBarSeverity::Warning, "This PC has an ARM processor. Windows can't run Intel macOS directly on it, so RWSM emulates the processor: setup takes several hours and apps run several times slower than on an Intel or AMD PC."));
-    }
     if no_hypervisor(p) {
         page.push(ui::notice(InfoBarSeverity::Error, or(p.s("whpx_problem"), "Windows Hypervisor Platform is not available. Turn it on in Windows Features and restart Windows. If it still does not work, check virtualization in BIOS/UEFI and ensure the Windows hypervisor can start.")));
     }
@@ -276,8 +273,8 @@ fn begin(a: &mut App, cx: &Cx) {
 // ---------- progress ----------
 fn percent(p: &Value) -> u32 { p.n("percent").round().clamp(1.0, 100.0) as u32 }
 
-/// Download progress belongs to individual files; copy progress is estimated from time.
-/// Neither is a truthful percentage of the whole installation.
+/// The download is only a part of the installation, and copy progress is estimated from time: neither is
+/// a truthful percentage of the whole.
 fn unknown_length(p: &Value) -> bool { ["downloading", "copying"].contains(&p.s("state")) }
 
 /// For each phase: 1 done, 0 current, -1 to come.

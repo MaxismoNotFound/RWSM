@@ -1,7 +1,7 @@
 //! Measures a VM from outside and inside: start, stop, key to pixel, idle CPU, memory, disk, network, graphics.
 //!   RWSM_ROOT=<copy> baseline <macbench> <results file> [starts]
 //! Only for a copy: it refuses a folder whose VMs are linked in from elsewhere.
-use rwsm_runtime::{paths, qmp, reims, runtime::{self, Runtime}, ssh};
+use rwsm_runtime::{paths, qmp, runtime::Runtime, ssh};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
@@ -134,11 +134,6 @@ fn main() {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap();
     assert!(real(vm.vm_dir()).starts_with(real(&root)), "this VM is linked in from another folder: not a copy");
     assert!(real(&vm.vm_dir().join("disk.qcow2")).starts_with(real(&root)));
-    // The copy's own list of VMs: the shared one could name the user's Mac.
-    reims::register(&root, runtime::VM, vm.vm_dir()).unwrap();
-    let list = reims::own_config(&root);
-    assert!(std::fs::read_to_string(list.join("vms.toml")).unwrap().contains(&format!("dir = '{}'", vm.vm_dir().display())), "the list names another folder");
-    std::env::set_var("REIMS_CTL_CONFIG_DIR", list);
     assert_eq!(vm.pid(), 0, "the copy is running");
     assert!(ssh::port_free(VNC.1), "another VM runs (its screen port is taken)");
     assert!(!paths::setup_running(&root));

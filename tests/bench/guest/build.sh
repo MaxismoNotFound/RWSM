@@ -10,7 +10,7 @@ stub() {
 }
 for lib in System c m iconv; do stub usr/lib/lib$lib.tbd /usr/lib/libSystem.B.dylib; done
 stub usr/lib/libobjc.tbd /usr/lib/libobjc.A.dylib
-for f in Metal CoreGraphics Foundation; do
+for f in Metal CoreGraphics Foundation IOSurface; do
     stub System/Library/Frameworks/$f.framework/$f.tbd /System/Library/Frameworks/$f.framework/$f
 done
 MACOSX_DEPLOYMENT_TARGET=13.0 SDKROOT="$out/sdk" rustc --edition 2021 -O -C panic=abort --target x86_64-apple-darwin \

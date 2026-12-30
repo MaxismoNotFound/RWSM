@@ -228,3 +228,7 @@ d12|$1 uygulama
 216|Gizli uygulamalar
 217|Yeniden göster
 218|Gizli uygulama yok
+219|Bu macOS sürümünde RWSM'nin henüz kullanamadığı yeni bir grafik sürücüsü var; bu yüzden Mac uygulamaları GPU hızlandırması olmadan çalışıyor: daha yavaş, 3D ve WebGL olmadan. Bir güncelleme bunu desteklediğinde RWSM kendiliğinden GPU'ya döner.
+220|Windows'ta bu bilgisayarın grafikleri için Vulkan sürücüsü olmadığından uyumlu grafikler açık. En yeni grafik sürücüsünü yükleyin, ardından GPU hızlandırmasını yeniden açın.
+221|Bilgisayarın grafik sürücüsü çöktüğü için uyumlu grafikler açık. En yeni grafik sürücüsünü yükleyin, ardından GPU hızlandırmasını yeniden açın.
+222|USB aygıtlarını macOS'e bağlamak için Windows'a UsbDk (github.com/daynix/UsbDk) yükleyin ve Windows'u yeniden başlatın.

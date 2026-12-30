@@ -2,9 +2,9 @@
 # Makes the runtime's disk image small. Runs inside macOS (runtime user, passwordless sudo).
 # 1. Deletes what a hidden runtime never needs: installer leftovers, downloaded AI/Siri models,
 #    aerial wallpapers, caches, old logs, swap/sleep images.
-# 2. Fills the free space with zeros and deletes that file again. QEMU runs the disk with
-#    detect-zeroes=unmap, so the zeros cost nothing and mark every free block as empty; a
-#    `qemu-img convert` afterwards keeps only real data.
+# 2. Fills the free space with zeros and deletes that file again. RWSM's engine
+#    stores zeros as nothing, so they cost no space and mark every free block as empty;
+#    compacting the image afterwards keeps only real data.
 setopt NULL_GLOB
 say() { echo "shrink: $*"; }
 before=$(df -k /System/Volumes/Data | awk 'NR==2 {print $3}')

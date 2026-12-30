@@ -1,15 +1,13 @@
-//! Gets macOS's screen from QEMU and cuts the windows out of it.
+//! Gets macOS's screen from the engine and cuts the windows out of it.
 use super::pixels::{bar_height, bar_menus, commonest, fill_corners, menu_panel, traffic_lights, WINDOW_RADIUS};
 use super::watch::trimmed;
 use super::*;
-use crate::{qmp, storage};
-use std::io::{self, ErrorKind, Read, Write};
-use std::os::windows::io::AsRawSocket;
+use crate::vm::{self, frames::{Frames, Size}};
+use crate::win::Handle;
+use crate::{qmp, runtime, storage};
 use std::time::Instant;
-use windows_sys::Win32::Networking::WinSock::{setsockopt, SOL_SOCKET, SO_RCVBUF};
-
-/// Where runtime.rs has QEMU show the screen: VNC display 15.
-const VNC: (&str, u16) = ("127.0.0.1", 5915);
+use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
 
 /// Part of a picture (left, top, right, bottom; the last ones outside).
 type Part = [usize; 4];
@@ -91,108 +89,54 @@ struct Seen {
 struct Picture { wid: u32, at: Rect, frame: Frame, radius: f64 }
 
 impl Streamer {
-    pub(super) fn vnc_loop(&self) {
+    pub(super) fn screen_loop(&self) {
         while self.running() {
             if self.watching() {
-                if let Ok(vnc) = TcpStream::connect(VNC) {
-                    *lock(&self.vnc) = vnc.try_clone().ok();
-                    let _ = self.receive(vnc);   // ends when macOS is paused or stopped
-                    self.vnc_live.store(false, Relaxed);
-                    *lock(&self.vnc) = None;
+                let pid = vm::launch::pid(&self.root, runtime::VM);
+                if let Some(frames) = (pid != 0).then(|| Frames::open(pid)).flatten() {
+                    self.share_screen(&frames, pid);
+                    self.live.store(false, Relaxed);
                 }
             }
             for _ in 0..10 { if self.running() { ms(100); } }
         }
     }
 
-    /// Keeps `screen` as QEMU's VNC server sends it: only what changes, so a blinking caret costs a few
-    /// hundred bytes and not 6 MB.
-    fn receive(&self, mut vnc: TcpStream) -> io::Result<()> {
-        fn read<const N: usize>(from: &mut impl Read) -> io::Result<[u8; N]> { let mut b = [0; N]; from.read_exact(&mut b)?; Ok(b) }
-        let long = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
-        let short = |b: &[u8]| u16::from_be_bytes([b[0], b[1]]) as usize;
-        let check = |ok: bool| if ok { Ok(()) } else { Err(io::Error::from(ErrorKind::InvalidData)) };
-        let skip = |from: &mut TcpStream, n: u64| io::copy(&mut from.take(n), &mut io::sink());
-        vnc.set_nodelay(true)?;
-        vnc.set_read_timeout(Some(Duration::from_secs(3)))?;
-        let room = 8i32 << 20;
-        unsafe { setsockopt(vnc.as_raw_socket() as usize, SOL_SOCKET, SO_RCVBUF, (&raw const room).cast(), 4); }
-        // RFB 3.8 without a password: the server is on this PC only.
-        check(read::<12>(&mut vnc)?.starts_with(b"RFB "))?;
-        vnc.write_all(b"RFB 003.008\n")?;
-        let [kinds] = read(&mut vnc)?;
-        check(kinds > 0)?;
-        skip(&mut vnc, kinds as u64)?;
-        vnc.write_all(&[1])?;
-        check(read(&mut vnc)? == [0; 4])?;
-        vnc.write_all(&[1])?;
-        let about: [u8; 24] = read(&mut vnc)?;
-        let (mut w, mut h) = (short(&about), short(&about[2..]));
-        check(long(&about[20..]) <= 4096)?;
-        skip(&mut vnc, long(&about[20..]) as u64)?;
-        // 32-bit pixels as B, G, R, unused; uncompressed, and told when the screen's size changes.
-        vnc.write_all(&[0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0])?;
-        vnc.write_all(&[2, 0, 0, 2, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0x21])?;
-        let request = |vnc: &mut TcpStream, only_changes: bool, w: usize, h: usize| {
-            let ([w1, w2], [h1, h2]) = ((w as u16).to_be_bytes(), (h as u16).to_be_bytes());
-            vnc.write_all(&[3, only_changes as u8, 0, 0, 0, 0, w1, w2, h1, h2])
-        };
-        let resized = |w, h| { let s = &mut *lock(&self.screen); s.frame = Frame::new(w, h); s.changed([0, 0, w, h]); };
-        resized(w, h);
-        request(&mut vnc, false, w, h)?;
-        self.vnc_live.store(true, Relaxed);
-        let mut pixels = Vec::new();
-        while self.running() && self.watching() {
-            let [kind] = match read(&mut vnc) {
-                Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => continue,   // nothing changed
-                other => other?,
-            };
-            match kind {
-                0 => {
-                    let head: [u8; 3] = read(&mut vnc)?;
-                    for _ in 0..short(&head[1..]) {
-                        let head: [u8; 12] = read(&mut vnc)?;
-                        let [x, y, rw, rh] = [0, 2, 4, 6].map(|i| short(&head[i..]));
-                        match long(&head[8..]) as i32 {
-                            0 => {
-                                check(rw > 0 && rh > 0 && x + rw <= w && y + rh <= h)?;
-                                pixels.resize(rw * rh * 4, 0);
-                                vnc.read_exact(&mut pixels)?;
-                                let s = &mut *lock(&self.screen);
-                                for (i, row) in pixels.chunks(rw * 4).enumerate() { s.frame.row_mut(x, y + i, rw).copy_from_slice(row); }
-                                s.changed([x, y, x + rw, y + rh]);
-                            }
-                            -223 => { (w, h) = (rw, rh); resized(w, h); }
-                            _ => check(false)?,
-                        }
-                    }
-                    self.wake_capture();
-                    request(&mut vnc, true, w, h)?;
-                }
-                1 => { let head: [u8; 5] = read(&mut vnc)?; skip(&mut vnc, short(&head[3..]) as u64 * 6)?; }   // colours
-                2 => {}   // a bell
-                3 => { let head: [u8; 7] = read(&mut vnc)?; skip(&mut vnc, long(&head[3..]) as u64)?; }   // text
-                _ => check(false)?,
+    /// Keeps `screen` as the memory has it that the engine shares. Until the engine ends.
+    fn share_screen(&self, frames: &Frames, pid: u32) {
+        let Some(engine) = Handle::new(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) }) else { return };
+        let mut last = Size::default();
+        while self.running() && self.watching() && unsafe { WaitForSingleObject(engine.0, 0) } == WAIT_TIMEOUT {
+            let size = frames.size();
+            if size.bytes().is_some() {
+                let s = &mut *lock(&self.screen);
+                if size != last || (s.frame.w, s.frame.h) != (size.w, size.h) { s.frame = Frame::new(size.w, size.h); s.changed([0, 0, size.w, size.h]); }
+                last = size;
+                let changed = frames.copy(size, &mut s.frame.px);
+                if let Some(part) = changed { s.changed(part); }
+                if changed.is_some() { self.wake_capture(); }
+                self.live.store(true, Relaxed);
             }
+            frames.ask();
+            frames.wait(Duration::from_millis(500));
         }
-        Ok(())
     }
 
-    /// Without VNC the screen comes from QEMU's screendumps: as fast as they come after input, else about
+    /// Without it the screen comes from screendumps: as fast as they come after input, else about
     /// 6 a second.
     pub(super) fn dump_loop(&self) {
         let vm = self.root.join("runtime\\reims-ctl\\vms\\rwsm-default");
         let qmp = qmp::Session::new(vm.join("rwsm-cap.sock"), qmp::Client::new(vm.join("qmp.sock")));
         let picture = storage::temp_folder().join("rwsm_stream_frame.ppm");
         while self.running() {
-            if !self.watching() || self.vnc_live.load(Relaxed) || self.state().wins.is_empty() { ms(100); continue; }
+            if !self.watching() || self.live.load(Relaxed) || self.state().wins.is_empty() { ms(100); continue; }
             let start = Instant::now();
             if qmp.screendump(&picture).is_err() { ms(300); continue; }
             self.dump_ms.store(start.elapsed().as_millis() as u64, Relaxed);
             let file = std::fs::read(&picture).unwrap_or_default();
             let Some((w, h, rgb)) = qmp::read_ppm(&file) else { ms(50); continue };
             let px = rgb.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-            if !self.vnc_live.load(Relaxed) { let s = &mut *lock(&self.screen); s.frame = Frame { w, h, px }; s.changed([0, 0, w, h]); }
+            if !self.live.load(Relaxed) { let s = &mut *lock(&self.screen); s.frame = Frame { w, h, px }; s.changed([0, 0, w, h]); }
             self.wake_capture();
             let busy = since(self.last_input.load(Relaxed)) < 900 || since(self.stack_changed.load(Relaxed)) < 900;
             if !busy { sleep(Duration::from_millis(160).saturating_sub(start.elapsed())); }

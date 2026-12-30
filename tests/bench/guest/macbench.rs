@@ -1,5 +1,5 @@
 //! The part of the baseline that runs inside macOS. Built on Windows without Apple's SDK: see build.sh.
-//!   macbench cpu | disk | gpu | net <host:port>
+//!   macbench cpu | disk | gpu | triangle | device | classes | buffer | commands | shaders [version] | net <host:port>
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -123,9 +123,22 @@ extern "C" {
     fn objc_msgSend();
     fn objc_autoreleasePoolPush() -> Id;
     fn objc_autoreleasePoolPop(pool: Id);
+    fn object_getClass(object: Id) -> Id;
+    fn class_getSuperclass(class: Id) -> Id;
+    fn class_getName(class: Id) -> *const c_char;
+    fn class_copyIvarList(class: Id, count: *mut u32) -> *const Id;
+    fn ivar_getName(ivar: Id) -> *const c_char;
+    fn ivar_getOffset(ivar: Id) -> isize;
+    fn ivar_getTypeEncoding(ivar: Id) -> *const c_char;
+    fn class_copyMethodList(class: Id, count: *mut u32) -> *const Id;
+    fn method_getName(method: Id) -> Id;
+    fn method_getTypeEncoding(method: Id) -> *const c_char;
+    fn sel_getName(name: Id) -> *const c_char;
+    fn objc_copyImageNames(count: *mut u32) -> *const *const c_char;
+    fn objc_copyClassNamesForImage(image: *const c_char, count: *mut u32) -> *const *const c_char;
 }
 #[link(name = "Metal", kind = "framework")]
-extern "C" { fn MTLCreateSystemDefaultDevice() -> Id; }
+extern "C" { fn MTLCreateSystemDefaultDevice() -> Id; fn MTLCopyAllDevices() -> Id; }
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" { fn CGMainDisplayID() -> u32; }
 #[link(name = "Foundation", kind = "framework")]
@@ -141,6 +154,10 @@ macro_rules! send {
         call($to, sel_registerName(concat!($sel, "\0").as_ptr().cast()) $(, $arg)*)
     }};
 }
+
+mod commands;
+mod shaders;
+mod triangle;
 
 unsafe fn string(s: &str) -> Id { send!(objc_getClass(c"NSString".as_ptr()), "stringWithUTF8String:", Id, CString::new(s).unwrap().as_ptr() => *const c_char) }
 
@@ -275,13 +292,113 @@ fn gpu() { unsafe {
     objc_autoreleasePoolPop(main_pool);
 } }
 
+/// Everything an object tells about itself: its variables with their bytes, and what its getters say.
+unsafe fn describe(object: Id) {
+    let text = |s: *const c_char| if s.is_null() { String::new() } else { std::ffi::CStr::from_ptr(s).to_string_lossy().into_owned() };
+    let mut class = object_getClass(object);
+    while !class.is_null() && text(class_getName(class)) != "NSObject" {
+        println!("class {}", text(class_getName(class)));
+        let mut n = 0;
+        let ivars = class_copyIvarList(class, &mut n);
+        for i in 0..n as usize {
+            let (v, at) = (*ivars.add(i), ivar_getOffset(*ivars.add(i)));
+            // What lies between this variable and the next one is its bytes.
+            let end = (0..n as usize).map(|j| ivar_getOffset(*ivars.add(j))).filter(|&o| o > at).min().unwrap_or(at + 8).min(at + 2048);
+            let bytes: String = (at..end).step_by(4).map(|o| format!(" {:x}", object.cast::<u8>().offset(o).cast::<u32>().read_unaligned())).collect();
+            println!("  variable {} at {at:#x} {} ={bytes}", text(ivar_getName(v)), text(ivar_getTypeEncoding(v)));
+        }
+        let methods = class_copyMethodList(class, &mut n);
+        for i in 0..n as usize {
+            let (name, kind) = (method_getName(*methods.add(i)), text(method_getTypeEncoding(*methods.add(i))));
+            let shown = text(sel_getName(name));
+            let acts = ["new", "copy", "init", "dealloc", "release", "retain", "autorelease", "start", "stop", "flush", "reset", "kill", "unload", "wait", "purge", "supportsPlacementSparse", "shouldSync", "_", "."];
+            if !kind.contains("16@0:8") || acts.iter().any(|a| shown.starts_with(a)) { continue; }
+            let get: unsafe extern "C" fn(Id, Id) -> u64 = std::mem::transmute(objc_msgSend as *const ());
+            match kind.as_bytes()[0] {
+                b'B' | b'c' | b'C' => println!("  {shown} = {}", get(object, name) as u8),
+                b'i' | b'I' | b's' | b'S' => println!("  {shown} = {:#x}", get(object, name) as u32),
+                b'q' | b'Q' | b'l' | b'L' => println!("  {shown} = {:#x}", get(object, name)),
+                b'f' => { let get: unsafe extern "C" fn(Id, Id) -> f32 = std::mem::transmute(objc_msgSend as *const ()); println!("  {shown} = {}", get(object, name)) }
+                _ => println!("  {shown}: {kind}"),
+            }
+        }
+        class = class_getSuperclass(class);
+    }
+}
+
+/// What Metal says about each GPU.
+fn device() { unsafe {
+    let text = |s: *const c_char| if s.is_null() { String::new() } else { std::ffi::CStr::from_ptr(s).to_string_lossy().into_owned() };
+    let all = MTLCopyAllDevices();
+    let count = send!(all, "count", usize);
+    println!("devices: {count}");
+    for n in 0..count {
+        let gpu = send!(all, "objectAtIndex:", Id, n => usize);
+        println!("device {n}: {}", text(send!(send!(gpu, "name", Id), "UTF8String", *const c_char)));
+        for (name, value) in [("Apple", 1001..1011), ("Mac", 2001..2003), ("Common", 3001..3004), ("Metal", 5001..5005)] {
+            println!("families {name}: {:?}", value.map(|f: isize| send!(gpu, "supportsFamily:", i8, f => isize)).collect::<Vec<_>>());
+        }
+        println!("sample counts 1 to 8: {:?}", (1..9).map(|c: usize| send!(gpu, "supportsTextureSampleCount:", i8, c => usize)).collect::<Vec<_>>());
+        println!("threads per group: {:?}", { let s = send_size(gpu); (s.w, s.h, s.d) });
+        describe(gpu);
+    }
+} }
+
+/// The classes of the GPU's Metal driver and the names of their methods: what can lead to a command. With a name, those of another library (loaded with DYLD_INSERT_LIBRARIES).
+fn classes() { unsafe {
+    let text = |s: *const c_char| std::ffi::CStr::from_ptr(s).to_string_lossy().into_owned();
+    println!("devices: {}", send!(MTLCopyAllDevices(), "count", usize));   // loads the driver
+    let mut n = 0;
+    let images = objc_copyImageNames(&mut n);
+    for image in (0..n as usize).map(|i| *images.add(i)).filter(|&i| text(i).contains(&std::env::args().nth(2).unwrap_or("Paravirt".into()))) {
+        println!("image {}", text(image));
+        let names = objc_copyClassNamesForImage(image, &mut n);
+        for name in (0..n as usize).map(|i| *names.add(i)) {
+            let class = objc_getClass(name);
+            println!("class {} : {}", text(name), text(class_getName(class_getSuperclass(class))));
+            let mut count = 0;
+            let methods = class_copyMethodList(class, &mut count);
+            for m in 0..count as usize { println!("  {} {}", text(sel_getName(method_getName(*methods.add(m)))), text(method_getTypeEncoding(*methods.add(m)))); }
+        }
+    }
+} }
+
+// Three numbers come back through memory on x86, which takes another entry point.
+#[link(name = "objc")]
+extern "C" { fn objc_msgSend_stret(out: *mut Size, to: Id, name: Id); }
+unsafe fn send_size(to: Id) -> Size { let mut s = Size { w: 0, h: 0, d: 0 }; objc_msgSend_stret(&mut s, to, sel_registerName(c"maxThreadsPerThreadgroup".as_ptr())); s }
+
+/// Buffers with a known pattern, used once by the GPU: the engine has to find them in this program's memory. The number is how many others are made before.
+fn buffer(others: usize) { unsafe {
+    let gpu = send!(MTLCopyAllDevices(), "objectAtIndex:", Id, 0 => usize);
+    let new = |bytes: usize, options: usize| checked("buffer", send!(gpu, "newBufferWithLength:options:", Id, bytes => usize, options => usize), std::ptr::null_mut());
+    for i in 0..others { new(16 + i, 0); }
+    let (from, to) = (new(0x12340, 0), new(0x23450, 32));   // shared and private
+    let words = send!(from, "contents", *mut u32);
+    for i in 0..0x12340 / 4 { words.add(i).write(0x5257_0000 + i as u32); }
+    let commands = send!(send!(gpu, "newCommandQueue", Id), "commandBuffer", Id);
+    let e = send!(commands, "blitCommandEncoder", Id);
+    send!(e, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", (), from => Id, 0x120 => usize, to => Id, 0x340 => usize, 0x5670 => usize);
+    send!(e, "endEncoding", ());
+    send!(commands, "commit", ());
+    send!(commands, "waitUntilCompleted", ());
+    let sum = (0..0x12340 / 4).fold(0, |sum: u32, i| sum.wrapping_add(words.add(i).read()));
+    println!("buffers: status {}, the first at {:#x} with sum {sum:#x}, the second at {:#x}", send!(commands, "status", usize), send!(from, "gpuAddress", u64), send!(to, "gpuAddress", u64));
+} }
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|a| a.as_str()) {
         Some("cpu") => cpu(),
         Some("disk") => disk(),
         Some("gpu") => gpu(),
+        Some("triangle") => triangle::run(),
+        Some("device") => device(),
+        Some("classes") => classes(),
+        Some("buffer") => buffer(args.get(2).map_or(0, |n| n.parse().unwrap())),
+        Some("commands") => commands::run(args.get(2).map(|n| n.parse().unwrap())),
+        Some("shaders") => shaders::run(args.get(2).cloned()),
         Some("net") => net(&args[2]),
-        _ => panic!("macbench cpu | disk | gpu | net <host:port>"),
+        _ => panic!("macbench cpu | disk | gpu | triangle | device | classes | buffer | commands | shaders | net <host:port>"),
     }
 }

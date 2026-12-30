@@ -228,3 +228,7 @@ d12|Aplikacija: $1
 216|Skrivene aplikacije
 217|Ponovno prikaži
 218|Nema skrivenih aplikacija
+219|Ova verzija macOS-a ima novi grafički upravljački program koji RWSM još ne može koristiti, pa Mac aplikacije rade bez GPU ubrzanja: sporije, bez 3D-a i WebGL-a. RWSM će se sam vratiti na GPU kad ga neko ažuriranje podrži.
+220|Kompatibilna grafika uključena je jer Windows nema Vulkan upravljački program za grafiku ovog računala. Instalirajte najnoviji grafički upravljački program, a zatim ponovno uključite GPU ubrzanje.
+221|Kompatibilna grafika uključena je jer se grafički upravljački program računala srušio. Instalirajte najnoviji grafički upravljački program, a zatim ponovno uključite GPU ubrzanje.
+222|Za povezivanje USB uređaja s macOS-om instalirajte UsbDk (github.com/daynix/UsbDk) u sustavu Windows i ponovno ga pokrenite.

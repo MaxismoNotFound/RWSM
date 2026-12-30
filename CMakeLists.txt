@@ -28,7 +28,7 @@ set(RWSM_BIN "${CMAKE_BINARY_DIR}/bin/Release")
 add_custom_target(rwsm_rust ALL
     COMMAND ${RWSM_CARGO} build ${RWSM_CARGO_ARGS}
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${RWSM_BIN}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${RWSM_BUILT}/rwsm.exe" "${RWSM_BUILT}/rwsmd.exe" "${RWSM_BUILT}/rwsmlaunch.exe" "${RWSM_BUILT}/RwsmManager.exe" "${RWSM_BIN}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${RWSM_BUILT}/rwsm.exe" "${RWSM_BUILT}/rwsmd.exe" "${RWSM_BUILT}/rwsmlaunch.exe" "${RWSM_BUILT}/rwsm-vm.exe" "${RWSM_BUILT}/RwsmManager.exe" "${RWSM_BIN}"
     COMMAND "${CMAKE_COMMAND}" "-DFROM=${RWSM_BUILT}" "-DTO=${RWSM_BIN}" -P "${PROJECT_SOURCE_DIR}/src/rwsm-manager/copy-winui.cmake"
     DEPENDS "${RWSM_RES}" USES_TERMINAL VERBATIM)
 

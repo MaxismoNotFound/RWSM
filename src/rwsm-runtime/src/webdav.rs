@@ -1,6 +1,6 @@
 //! The Windows drives for macOS, like WSL's /mnt/c: ~/Windows/C is C:\.
 //!
-//! A small WebDAV (class 1 and 2) server on 127.0.0.1, which macOS reaches as 10.0.2.2 through QEMU's
+//! A small WebDAV (class 1 and 2) server on 127.0.0.1, which macOS reaches as 10.0.2.2 through the engine's
 //! network and mounts with its own mount_webdav. Every address starts with a random token that nothing
 //! else on this PC can guess. The "._*" and .DS_Store files macOS puts next to everything stay in memory.
 use crate::{host, ssh, storage, win};

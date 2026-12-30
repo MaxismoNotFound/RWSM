@@ -5,19 +5,15 @@ use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Mutex;
 use std::thread::{self, sleep};
 use std::time::Duration;
-use windows_sys::w;
 use windows_sys::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS};
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use rwsm_runtime::apps::{safe_bundle_id, App};
 use rwsm_runtime::log::{self, Level};
 use rwsm_runtime::runtime::{screen_size, State};
-use rwsm_runtime::{diagnostics, graphics, guest, host, paths, reims, runtime, shell, storage, win, VERSION};
+use rwsm_runtime::{diagnostics, graphics, guest, host, paths, runtime, shell, storage, vm, win, VERSION};
 
 const MOST: usize = 256 << 10;
 const SECOND: Duration = Duration::from_secs(1);
@@ -180,7 +176,7 @@ fn respond(s: &'static Service, r: &Request) -> Outcome {
             done()
         }
 
-        ("GET", "/api/usb/devices") => Ok(s.usb.to_json().ok_or(Refusal(503, "USB support is unavailable in this runtime.".into()))?.into()),
+        ("GET", "/api/usb/devices") => Ok(s.usb.to_json().ok_or(Refusal(503, rwsm_runtime::usb::NO_USBDK.into()))?.into()),
         ("POST", "/api/usb/attach" | "/api/usb/detach") => {
             let device = usb_device(&r.body).ok_or(bad("Device unavailable. Refresh the list and start macOS."))?;
             s.usb.change(r.path.ends_with("/attach"), &device).inspect_err(|e| log::event(&s.root, Level::Warn, "usb", e))?;
@@ -193,21 +189,11 @@ fn respond(s: &'static Service, r: &Request) -> Outcome {
         ("POST", "/api/update/auto") => { s.updater.set_automatic(switch(&r.body)?); done() }
         // The installer replaces RWSM's programs, so macOS is shut down first.
         ("POST", "/api/update/install") => {
-            if s.macos27.busy() { return Err("Wait until macOS 27 is built.".into()); }
             if s.busy() { return Err("Wait until setup or the app installation has finished.".into()); }
             if s.runtime.pid() != 0 { s.stop_macos()?; }
             s.updater.install()?;
             done()
         }
-
-        ("GET", "/api/macos27/status") => Ok(s.macos27.status_json().into()),
-        ("GET", "/api/macos27/build") => Ok(s.macos27.build_json().into()),
-        ("POST", "/api/macos27/license") => {
-            // Always this address, Liberator's license on its own page.
-            unsafe { ShellExecuteW(null_mut(), w!("open"), w!("https://github.com/nullmoth/liberator/blob/main/LICENSE"), null(), null(), SW_SHOWNORMAL); }
-            done()
-        }
-        ("POST", path) if path.starts_with("/api/macos27/") => macos27(s, &path["/api/macos27/".len()..], &serde_json::from_str(&r.body).unwrap_or_default()),
 
         ("POST", "/api/dialog/pick-app") => {
             static OPEN: Mutex<()> = Mutex::new(());
@@ -254,7 +240,7 @@ fn job(number: Option<u64>, busy: &str) -> Outcome { Ok(json!({ "ok": true, "job
 
 fn storage_kind(root: &Path) -> Value {
     // The disk may be a link to another drive than RWSM's.
-    let disk = reims::vm_dir(root, runtime::VM).join("disk.qcow2");
+    let disk = vm::dir(root, runtime::VM).join("disk.qcow2");
     let place = disk.canonicalize().unwrap_or(root.into()).to_string_lossy().trim_start_matches("\\\\?\\").to_string();
     let drive = storage::drive_of(Path::new(&place));
     let (bus, spins) = storage::drive_facts(&drive);
@@ -268,6 +254,8 @@ fn status(s: &Service) -> Value {
         "state": if now.state == State::Running && !s.streamer.desktop_ready() { "waiting_for_guest" } else { now.state.name() },
         "pid": now.pid, "working_set_mb": now.working_set_mb, "vcpus": cpus, "ram_mb": memory, "guest_connected": s.streamer.watching(),
         "open_windows": s.streamer.window_count(), "compositor_gpu": s.compositor.gpu_name(),
+        "macos": std::fs::read_to_string(paths::config(&s.root, "macos-version")).unwrap_or_default().trim(),
+        "graphics_fallback": paths::saved(&s.root, "graphics-fallback.json")["reason"],
     })
 }
 
@@ -378,7 +366,7 @@ fn setting(s: &'static Service, r: &Request, name: &str) -> Outcome {
             let installed = s.runtime.installed();
             let losses = std::fs::read_to_string(paths::config(&s.root, "gpu-lost")).unwrap_or_default();
             Ok(json!({
-                "installed": installed, "mode": if installed { s.runtime.graphics() } else { graphics::GPU.into() }, "macos27": installed && s.runtime.is_macos27(),
+                "installed": installed, "mode": if installed { s.runtime.graphics() } else { graphics::GPU.into() },
                 "fallback": paths::saved(&s.root, "graphics-fallback.json"), "gpu_lost": losses.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0),
                 "gpu": s.gpu().name, "vram_mb": s.gpu().vram >> 20, "hint": graphics::memory_hint(s.gpu().vendor_id, s.gpu().vram).unwrap_or_default(),
             }).into())
@@ -400,25 +388,6 @@ fn usb_device(body: &str) -> Option<Value> {
     let numbers = body.split_whitespace().map(|n| n.parse::<u16>().ok()).collect::<Option<Vec<_>>>()?;
     let (bus, address, product, vendor) = match numbers[..] { [b, a, p] => (b, a, p, 0x05ac), [b, a, p, v] => (b, a, p, v), _ => return None };
     (bus <= 255 && address <= 255).then(|| json!({ "bus": bus, "address": address, "product": product, "vendor": vendor }))
-}
-
-fn macos27(s: &'static Service, what: &str, body: &Value) -> Outcome {
-    let confirmed = body["confirm"] == true;
-    match what {
-        "check" => s.macos27.check_26(false)?,
-        "remove-26" if !confirmed => return Err("Confirm the removal first.".into()),
-        "remove-26" => s.macos27.check_26(true)?,
-        "switch" | "apps" | "build" => {
-            // The user has read in Settings what it does and accepted Liberator's license.
-            if what == "build" && !(confirmed && body["license"] == true) { return Err("Confirm the build and accept Liberator's license first.".into()); }
-            if what == "switch" && !(confirmed && (body["to"] == "26" || body["to"] == "27")) { return Err("Confirm which macOS to start first.".into()); }
-            if s.setup.busy() || s.installer.busy() || paths::setup_running(&s.root) { return Err("Wait until setup or the app installation has finished.".into()); }
-            if s.macos27.checking() { return Err("Wait until the macOS 27 check has finished.".into()); }
-            match what { "build" => s.macos27.build()?, "apps" => s.macos27.bring_apps()?, _ => s.macos27.switch(body["to"] == "26")? }
-        }
-        _ => return Err(Refusal(404, "not_found".into())),
-    }
-    done()
 }
 
 // ---- apps
@@ -455,8 +424,7 @@ fn launch(s: &'static Service, app: &App) -> Outcome {
     Ok(json!({ "ok": true, "hint": hint, "dispatched": sent.is_ok(), "runtime_state": s.runtime.status().state.name() }).into())
 }
 
-/// `bringing`: apps are being copied from macOS 26 to 27.
-fn no_window_text(name: &str, reason: &str, detail: &str, bringing: bool) -> String {
+fn no_window_text(name: &str, reason: &str, detail: &str) -> String {
     match reason {
         "running" if detail == "menu-bar" => format!("{name} is running in the macOS menu bar (it has no window)."),
         "arm64" => format!("{name} is built only for Apple silicon Macs and can't run in RWSM's macOS. Download its Intel or Universal version instead \
@@ -464,7 +432,6 @@ fn no_window_text(name: &str, reason: &str, detail: &str, bringing: bool) -> Str
         "needs-macos" => format!("{name} needs a newer macOS ({}) than RWSM's runtime has.", detail.split(' ').next().unwrap_or("")),
         "crashed" => format!("{name} quit while starting ({detail}). It may need hardware or a macOS feature RWSM's runtime doesn't have."),
         "damaged" => format!("{name} looks damaged ({detail}). Try adding it again from a fresh download."),
-        "missing" if bringing => format!("{name} isn't in macOS 27 yet. RWSM is bringing your apps over from macOS 26; Settings > macOS shows how far it is."),
         "missing" => format!("{name} is no longer installed in macOS. Add it again."),
         "unknown" => format!("{name} didn't open a window. It may still be starting; try opening it again."),
         _ => String::new(),
@@ -475,7 +442,7 @@ fn no_window_text(name: &str, reason: &str, detail: &str, bringing: bool) -> Str
 fn check(s: &Service, app: &App) -> Outcome {
     let found = s.streamer.check_app(&app.bundle_path).unwrap_or_default();
     let (reason, detail) = found.split_once(' ').unwrap_or((&found, ""));
-    let message = no_window_text(&app.name, reason, detail, s.macos27.busy() && s.runtime.is_macos27());
+    let message = no_window_text(&app.name, reason, detail);
     if !message.is_empty() && reason != "running" { log::event(&s.root, Level::Warn, "apps", &format!("{reason}: {message} [{detail}]")); }
     Ok(json!({ "ok": true, "reason": reason, "message": message }).into())
 }
@@ -532,6 +499,6 @@ mod tests {
         assert_eq!(usb_device("1 2 3 32903").unwrap()["vendor"], 32903);
         for no in ["", "1 2", "300 2 3", "1 2 3 4 5", "1 2 70000", "1 2 x"] { assert!(usb_device(no).is_none(), "{no}"); }
         assert!(switch("on\n").unwrap() && !switch("off").unwrap() && switch("yes").is_err());
-        assert!(no_window_text("X", "needs-macos", "27.0 26.7", false).contains("(27.0)") && no_window_text("X", "running", "", false).is_empty());
+        assert!(no_window_text("X", "needs-macos", "27.0 26.7").contains("(27.0)") && no_window_text("X", "running", "").is_empty());
     }
 }

@@ -13,6 +13,7 @@ cranelift-codegen = { version = "0.139", default-features = false, features = ["
 cranelift-frontend = "0.139"
 cranelift-native = "0.139"
 rwsm-runtime = { path = "../../src/rwsm-runtime" }
+serde_json = "1"
 
 [dependencies.windows-sys]
 version = "0.61"

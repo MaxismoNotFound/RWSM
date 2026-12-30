@@ -20,7 +20,7 @@ body:
     id: version
     attributes:
       label: RWSM version and download source
-      placeholder: "Example: 0.2.9, GitHub release installer"
+      placeholder: "Example: 0.3.0, GitHub release installer"
     validations:
       required: true
   - type: textarea

@@ -2,7 +2,7 @@
 
 ## Context
 
-RWSM runs macOS in a patched QEMU (C) with the `reims-vgpu` graphics library, controlled by `reims-ctl` and `reims-util`. You want all of it replaced by RWSM's own code:
+Until 0.2.9 RWSM ran macOS in a patched QEMU (C) with the `reims-vgpu` graphics library, controlled by `reims-ctl` and `reims-util`. You want all of it replaced by RWSM's own code:
 
 - **Everything is rewritten:** VM, virtual GPU, controller. Nothing depends on QEMU or `reims-ctl` at the end.
 - **Speed and size first**, in Rust, under **Apache-2.0**.
@@ -21,7 +21,7 @@ Outcome: one program, `rwsm-vm.exe`, that runs both kinds of Mac. Existing macOS
 - **Lost at first:** video decoding on the GPU (macOS then does it on the processor), and the start chime.
 - **Not rewritten:** UEFI firmware (OVMF, from EDK2) and OpenCore, which run inside the macOS 26 VM. Neither is part of QEMU or `reims-ctl`.
 - **Apple's SMC key**, a fixed text macOS 26 checks at start, is inside `reims-ctl` today. I'd keep it out of Git and read it from a local file at build time.
-- **Existing macOS 27 builds made with Liberator** are not carried over to the new engine. Their files are never deleted by an update.
+- **Existing macOS 27 builds made with Liberator** are not carried over to the new engine. Their files are never deleted by an update: the installer of 0.3 refuses such a runtime before it replaces anything.
 - **ARM PC users** can stay on the last version that supports them. The new installer refuses there before replacing anything.
 - **Commits:** approving this plan also allows one local commit per passed phase on the branch `rust-vm-engine`, with nothing pushed. Tell me if you don't want that.
 
@@ -53,7 +53,7 @@ Outcome: one program, `rwsm-vm.exe`, that runs both kinds of Mac. Existing macOS
 | ARM Mac (27) | See section 4 | |
 | Disk | qcow2, virtio-blk, AHCI; create, convert (incl. dmg), compact, check, without `qemu-img.exe` | `imago` (MIT) |
 | Network | virtio-net, NAT with DHCP/DNS, SSH forward | OpenVMM's `consomme` (MIT), else `smoltcp` |
-| USB | xHCI, keyboard, tablet, payload stick, real devices | `nusb`; UsbDk's own DLL, as iPhones need it today |
+| USB | xHCI, keyboard, tablet, payload stick, real devices | UsbDk's own DLL, which the user installs, as iPhones need it today; `nusb` would add nothing to it |
 | Sound | virtio-sound to WASAPI | `windows` crate |
 
 Speed comes from: hypervisor doorbells that wake device threads without stopping a virtual CPU, no global lock, no helper programs at start, and frames in memory shared with `rwsmd` (with an event and changed area) instead of VNC's copies.
@@ -88,21 +88,38 @@ Order of features follows what macOS needs: desktop, then Safari and Apple's app
    - **Decision: macOS 27 stays in the plan.** The translator prototype takes 3.4 times as long as the PC's own processor and is 2.7 times as fast as QEMU's emulator, measured with small test programs, not with macOS.
    - Doorbells work, but Windows can't close a VM whose doorbell was flooded. Phase 2 starts without them until that is solved.
    - All figures: [rust-vm-engine-phase0.md](rust-vm-engine-phase0.md).
-1. **Controller, still on QEMU.** Also removes ARM PC support. *Gate: the copied Mac starts, stops and changes graphics with its identity unchanged; setup passes from 0 % to 100 % with a real download and one interruption. Then `reims-ctl` and `reims-util` leave the release.*
-2. **Fast Mac boots in the new engine.** Hypervisor, chipset, firmware tables, disk, input, network, plain screen. *Gate: macOS 26 answers over SSH, and the disk checks clean after 20 start/stop cycles.*
+1. **Controller, still on QEMU. Done on 29 December 2026.** Also removes ARM PC support. *Gate: the copied Mac starts, stops and changes graphics with its identity unchanged; setup passes from 0 % to 100 % with a real download and one interruption. Then `reims-ctl` and `reims-util` leave the release.*
+   - **Your decision: done without the full setup.** The copied Mac passed its part of the gate. The download passed with interruptions, and an earlier build got as far as starting macOS's installer. The rest of setup, up to 100 %, wasn't tested with the new controller.
+   - Also not tested: speed against phase 0, updating from 0.2.9, uninstalling, AMD processors and Windows 10.
+   - A PC with an ARM processor that updates itself from 0.2.9 tries again at every start, because the new installer refuses it. The release notes have to say so.
+2. **Fast Mac boots in the new engine. Done on 29 December 2026.** Hypervisor, chipset, firmware tables, disk, input, network, plain screen. *Gate: macOS 26 answers over SSH, and the disk checks clean after 20 start/stop cycles.*
+   - **Passed on your own Mac**, started and stopped by RWSM's controller: 20 of 20 cycles, SSH after 6 to 10 s (phase 0 measured 9.0 s with QEMU, by another script), off after 7 to 11 s, the disk clean each time and macOS's own check of both volumes fine.
+   - Other than planned: qcow2 and the network are RWSM's own code instead of `imago` and `consomme`, the boot image is a virtio disk instead of AHCI, and there are no doorbells yet.
+   - Killed in the middle of writing, five times: no flushed file was lost. A sudden power-off within about a second of macOS's start can turn SSH off inside macOS, because macOS rewrites that setting at every start without flushing it. It happened a few times in roughly 100 such power-offs with this engine and never in about 130 with QEMU, whose test runs left out `discard=unmap`.
+   - Not tested: AMD processors, Windows 10, macOS other than 26, and long use.
 3. **Everything except the GPU.** Shared-memory screen, sound, pause, setup, compaction, USB. *Gate: setup from 0 % to 100 %; an iPhone pairs and survives reconnecting; compatible graphics is usable.*
+   - **Built on 29 December 2026; the gate is still open.** Two parts need you: setup from 0 % to 100 % (a new macOS installation) and an iPhone (with UsbDk installed).
+   - **Works on your own Mac:** app windows over shared memory; pauses of up to five minutes with the clock right afterwards; sound output; a USB stick plugged in, pulled out early and kept over a restart; starting the installed macOS's Recovery as setup does, with setup's stick and a writable installer disk.
+   - Key to pixel in TextEdit: median 18 to 21 ms in three runs (phase 0 measured 20.0 ms with QEMU). RWSM's window code adds about 9 ms in Calculator.
+   - Compacting your Mac's disk, read only and written elsewhere: 37.6 GB to 30.3 GB in 43 s, same content, no errors in `qemu-img check`.
+   - The rest of phase 0's figures weren't measured again: that script needs a copy of the Mac.
+   - Limits: no isochronous USB transfers (cameras, USB sound), and UsbDk always uses a device's first configuration, so an iPhone may not switch as macOS wants. Without UsbDk the window says to install it.
+   - Also not tested: any real USB device, the microphone, whether the sound was audible, the whole service with its window, AMD processors and Windows 10.
 4. **GPU, desktop.** First the proof that Apple's driver starts and talks to our device. *Gate: macOS 26's desktop is drawn by the PC's GPU.*
-5. **GPU, apps, and the switch.** *Gate: app windows, Mac mode, Safari and a set of Metal test apps match reference pictures; no baseline figure is worse; a day of normal use; an update over an existing install; runs on an AMD PC and on Windows 10. Then QEMU and `reims-vgpu` leave the release, with their patches and notices.*
+   - **The proof passed on 29 December 2026.** Apple's driver starts on our device, sets up its queues, passes commands on, and WindowServer picks it as its Metal GPU. The renderer works since the same day: a Mac program's triangle has the right pixels on this PC's two GPUs. The desktop, Dock and icons are on the screen since 30 December, with RWSM's own small kernel extension, which adds a method to Apple's driver inside macOS. RWSM puts it into the start image: [rust-vm-engine-gpu.md](rust-vm-engine-gpu.md).
+5. **GPU, apps, and the switch.** *Gate: Metal works in macOS, with app windows, Mac mode and Safari; no baseline figure is worse; an update over an existing install; you test normal use (changed by the user on 2026-12-29; before, also reference pictures, an AMD PC and Windows 10, which early users test now). Then QEMU and `reims-vgpu` leave the release, with their patches and notices.*
+   - **Switched on 30 December 2026 for RWSM 0.3, by your decision.** `rwsm-vm` is the only engine. QEMU, `reims-vgpu`, their patches and the macOS 27 builder, which needed both, are gone.
+   - **Open:** setup from 0 % to 100 % with a real installation, an update over an existing install, real USB devices, AMD processors and Windows 10.
 6. **ARM Mac boots.** *Gate: macOS 27 installs from Apple's image and answers over SSH.*
-7. **macOS 27 daily use.** GPU, input, sound, network, USB, setup, app windows. *Gate: RWSM's functions pass on 27. Then the Liberator build leaves RWSM.*
+7. **macOS 27 daily use.** GPU, input, sound, network, USB, setup, app windows. *Gate: RWSM's functions pass on 27.*
 8. **Speed of the ARM Mac.** *Gate: faster than QEMU's emulator on this PC, with figures for you.*
 
 ## Changes to existing files
 
 - **Phase 1:** `reims.rs` (replaced) and its callers `runtime.rs`, `setup.rs`, `storage.rs`, `diagnostics.rs`, `opencore.rs`, `qemu.rs`, `usb.rs`, `bin/rwsmd/main.rs`; `create_failure` in `setup_rules.rs` takes typed errors; `is_arm64` and `runtime_emulated` in `host.rs` go. `rwsm.exe` gets a hidden `vm stop` for the uninstaller.
 - **Folders stay as they are** (`runtime\reims-ctl\vms\rwsm-default`, moved-storage links, `runtime\config`), so updates touch no user data.
-- **Phases 2 to 5:** `streamer/capture.rs`, `graphics.rs`, `qemu.rs` (removed at the switch). A temporary setting in `runtime\config` selects the engine until then.
-- **Phases 6 and 7:** `macos27.rs` is rewritten as a normal setup; `src/rwsm-guest/macos27` goes; the window's macOS 27 page, `apps.rs`' ARM label, and the translations.
+- **Phases 2 to 5:** `streamer/capture.rs`, `graphics.rs`, `qemu.rs` (removed at the switch).
+- **Phases 6 and 7:** macOS 27 comes back as a normal setup, with the window's macOS 27 page, `apps.rs`' ARM label, and the translations.
 - **Build and release:** `src/Cargo.toml`, `CMakeLists.txt`, `ci.yml`, `packaging/build-release.ps1`, `copy-licenses.ps1`, `rwsm-setup.iss` (in-use check, stop at uninstall, removal of old programs, refusal on ARM PCs).
 - **Documents:** `THIRD_PARTY_NOTICES.md`, `LICENSES/`, `README.md`, `docs/PERFORMANCE.md`, `CLAUDE.md`. `NOTICE` keeps its attribution.
 
@@ -114,9 +131,9 @@ Order of features follows what macOS needs: desktop, then Safari and Apple's app
   - GPU: small Metal shaders and scenes compared with stored reference results, with Vulkan's validation layer on.
   - ARM processor: instruction tests against ARM's published behaviour, and interpreter against compiler on random code.
   - Run with the existing `cargo test` and CTest commands.
-- **Real macOS:** every gate, always on the copy or a fresh test Mac. `Documents\macOS-Runtime` is never opened for writing, and nothing is installed in `dist`.
+- **Real macOS:** every gate, on the user's own Mac, `Documents\macOS-Runtime` (changed by the user on 2026-12-29; before, only on copies). Nothing is installed in `dist`.
 - **Speed:** the phase 0 script again after phases 1, 3, 5 and 8, on the same PC, alternating engines.
-- **Needs you:** an iPhone, an AMD PC and a Windows 10 PC, or testers who have them; and reference pictures from a real Mac if you can get them.
+- **Needs you:** an iPhone, and a test of normal use. AMD PCs and Windows 10 are tested by early users.
 - **Unknown until tried:** Apple Account, App Store and iMessage in macOS 27 on the ARM Mac.
 
 ## Working rules

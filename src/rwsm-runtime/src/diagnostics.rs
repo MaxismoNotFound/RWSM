@@ -1,5 +1,5 @@
 //! What RWSM runs on, the report users save for support, and a log line and dump when the service itself fails.
-use crate::{graphics, host, log, opencore, paths, qmp, reims, runtime, shell, storage, win, VERSION};
+use crate::{graphics, host, log, opencore, paths, qmp, runtime, shell, storage, win, VERSION};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -34,8 +34,7 @@ pub fn summary(root: &Path) -> String {
     let there = |name| paths::config(root, name).exists();
     line(format!("RWSM {VERSION}"));
     line(format!("RWSM folder: {}", root.display()));
-    line(format!("Windows: {} {}, build {}.{}, {}", windows("ProductName"), windows("DisplayVersion"), windows("CurrentBuildNumber"), windows_update(),
-        if host::is_arm64() { "ARM64" } else { "x64" }));
+    line(format!("Windows: {} {}, build {}.{}", windows("ProductName"), windows("DisplayVersion"), windows("CurrentBuildNumber"), windows_update()));
     line(format!("Windows in a virtual machine: {}", host::virtual_machine().unwrap_or("no")));
     // AMD and older Intel processors start macOS differently.
     let cpu = |name| win::reg_string(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", name).unwrap_or_default();
@@ -55,22 +54,17 @@ pub fn summary(root: &Path) -> String {
     let drive = storage::drive_of(&place);
     let free = host::disk_space(if place.exists() { &place } else { root }).map_or("?".into(), |(free, _)| (free >> 30).to_string());
     line(format!("Runtime storage: {} ({drive} {} {}, {free} GB free)", place.display(), storage::volume(root).map_or("?".into(), |v| v.1), storage::drive_kind(&drive)));
-    let vm = reims::vm_dir(root, runtime::VM);
+    let vm = crate::vm::dir(root, runtime::VM);
     let toml = opencore::vm_toml(&vm);
     line(format!("Runtime: {}{}", if toml.is_empty() { "not created" } else if there("runtime-ready.json") { "set up" } else { "setup not finished" },
         if paths::setup_running(root) { ", setup running" } else { "" }));
     if toml.is_empty() { return r; }
     let set = |table, key| graphics::toml_value(&toml, table, key).unwrap_or("").trim_matches('"');
-    line(format!("  {} CPUs, {} MiB, graphics {}, screen {}, OpenCore {} ({}), SSH port {}, disk {}", set("", "cpus"), set("", "memory_mib"), graphics::mode(&toml),
-        set("display", "resolution"), opencore::image(&toml), set("q35", "opencore_format"), crate::ssh::port(root), set("q35", "disk_controller")));
-    let mac = paths::saved(root, "macos27.json");
-    line(format!("  macOS: {}{}{}", mac["version"].as_str().unwrap_or("version not checked yet"),
-        if mac["macos27"] == true { if mac["has26"] == true { " (macOS 27, macOS 26 kept)" } else { " (macOS 27, macOS 26 removed)" } } else { "" },
-        if opencore::starts_26(&vm) { ", started as macOS 26" } else { "" }));
+    line(format!("  {} CPUs, {} MiB, graphics {}, screen {}, OpenCore {} ({}), SSH port {}", set("", "cpus"), set("", "memory_mib"), graphics::mode(&toml),
+        set("display", "resolution"), opencore::image(&toml), set("q35", "opencore_format"), crate::ssh::port(root)));
+    let saved = |file| fs::read_to_string(paths::config(root, file)).unwrap_or_default();
+    line(format!("  macOS: {}{}", Some(saved("macos-version").trim()).filter(|v| !v.is_empty()).unwrap_or("version not known yet"), if runtime::Runtime::new(root).is_macos27() { " (macOS 27, which needs RWSM 0.2.9)" } else { "" }));
     let text = |file, key: &str| paths::saved(root, file)[key].as_str().filter(|t| !t.is_empty()).map(String::from);
-    if let Some(step) = text("macos27-build.json", "step") {
-        line(format!("  macOS 27 build: {step} {} {}", text("macos27-build.json", "state").unwrap_or_default(), text("macos27-build.json", "error").unwrap_or_default()));
-    }
     if let Some(why) = text("graphics-fallback.json", "reason") { line(format!("  Compatible graphics chosen by RWSM: {why}")); }
     if let Ok(losses) = fs::read_to_string(paths::config(root, "gpu-lost")) { line(format!("  GPU losses: {}", losses.trim())); }
     line(format!("  Apps in RWSM: {}", paths::saved(root, "apps.json").as_array().map_or(0, Vec::len)));
@@ -100,11 +94,11 @@ fn write_first(folders: &[PathBuf], name: &str, text: &str) -> Option<PathBuf> {
 
 /// Saves a report with the logs, without the user's name, on the Desktop when that works. Gives back where.
 pub fn export(root: &Path) -> Option<PathBuf> {
-    let (vm, logs) = (reims::vm_dir(root, runtime::VM), root.join("logs"));
+    let (vm, logs) = (crate::vm::dir(root, runtime::VM), root.join("logs"));
     let (vm_logs, config) = (vm.join("logs"), root.join("runtime\\config"));
-    let qemu = fs::metadata(reims::qemu_tool(root, "qemu-system-x86_64.exe")).map_or("(missing)".into(), |m| format!("{} bytes", m.len()));
+    let engine = fs::metadata(crate::vm::launch::engine()).map_or("(missing)".into(), |m| format!("{} bytes", m.len()));
     let mouse = unsafe { (if GetSystemMetrics(SM_SWAPBUTTON) != 0 { "right (swapped)" } else { "left" }, GetSystemMetrics(SM_CMOUSEBUTTONS)) };
-    let mut r = format!("RWSM diagnostic report\n\nMouse: primary button {}, {} buttons\nQEMU: {qemu}\n\n== system ==\n{}", mouse.0, mouse.1, summary(root));
+    let mut r = format!("RWSM diagnostic report\n\nMouse: primary button {}, {} buttons\nVM engine: {engine}\n\n== system ==\n{}", mouse.0, mouse.1, summary(root));
     let mut part = |title: &str, file: &Path, kb: u64| { let _ = write!(r, "\n== {title} ==\n{}", tail(file, kb * 1024)); };
     part("RWSM log (logs\\rwsm.log, tail)", &logs.join("rwsm.log"), 64);
     part("vm.toml", &vm.join("vm.toml"), 8);
@@ -115,16 +109,11 @@ pub fn export(root: &Path) -> Option<PathBuf> {
     part("window log (logs\\window-stream.log, tail)", &logs.join("window-stream.log"), 16);
     part("serial (tail)", &vm_logs.join("serial.log"), 16);
     part("previous serial (tail)", &logs.join("serial-previous.log"), 8);
-    if ["macos27.json", "macos27-build.json"].iter().any(|f| config.join(f).exists()) {
-        for name in ["macos27.json", "macos27-build.json", "macos27-apps.json"] { part(name, &config.join(name), 4); }
-        for step in fs::read_dir(logs.join("macos27")).into_iter().flatten().flatten() {
-            part(&format!("macOS 27 step log {} (tail)", step.file_name().display()), &step.path(), 12);
-        }
-        part("macOS 27 tune log (tail)", &logs.join("macos27-tune.log"), 8);
-    }
     part("apps.json", &config.join("apps.json"), 32);
 
-    let secrets: Vec<String> = ["USERPROFILE", "USERNAME"].iter().filter_map(|v| std::env::var(v).ok()).collect();
+    let mut secrets: Vec<String> = ["USERPROFILE", "USERNAME"].iter().filter_map(|v| std::env::var(v).ok()).collect();
+    // A part of the Mac's identity.
+    secrets.extend(crate::vm::config::Toml::read(&vm).ok().and_then(|t| t.text("network", "mac").map(String::from)));
     let _ = fs::create_dir_all(&logs);
     let folders: Vec<PathBuf> = shell::known_folder(&FOLDERID_Desktop).into_iter().chain([logs.clone(), std::env::temp_dir()]).collect();
     let name = format!("RWSM-diagnostics-{}-{:03}", log::timestamp().replace([':', '-'], "").replace(' ', "-"), win::ticks() % 1000);

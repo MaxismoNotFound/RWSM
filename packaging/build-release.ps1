@@ -6,20 +6,17 @@
 # on the user's PC.
 #
 # Layout (paths the code resolves relative to the install root):
-#   bin\                      rwsm.exe, rwsmd.exe, RwsmManager.exe, rwsmlaunch.exe, and WinUI for the window
+#   bin\                      rwsm.exe, rwsmd.exe, rwsm-vm.exe, RwsmManager.exe, rwsmlaunch.exe, and WinUI for the window
 #   src\rwsm-guest\...         scripts RWSM copies into macOS (install, trim, shrink, first boot)
-#   cache\cargo\bin\          reims-ctl.exe + reims-util.exe (runtime owner, OpenCore builder)
-#   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
-#   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
-#   licenses\
-param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "")
+#   runtime\rwsm-kext\        RWSM's kernel extension, with which macOS draws on the PC's GPU
+#   LICENSES\, LICENSE, NOTICE, THIRD_PARTY_NOTICES.md
+param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "")
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
 if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') { throw 'Invalid package version' }
 $stage = Join-Path $root "dist\RWSM-$Version-win64"
 $zip   = Join-Path $root "dist\RWSM-$Version-win64.zip"
-$strip = Join-Path $root "toolchains\msys64\clang64\bin\llvm-strip.exe"
 if (-not $BinDir) { $BinDir = Join-Path $root 'build\native\bin\Release' }
 
 function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeDirs = @()) {
@@ -35,14 +32,20 @@ function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeD
 $distRoot = [IO.Path]::GetFullPath((Join-Path $root 'dist')) + [IO.Path]::DirectorySeparatorChar
 if (-not [IO.Path]::GetFullPath($stage).StartsWith($distRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Stage must remain inside dist' }
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\licenses" | Out-Null
+New-Item -ItemType Directory -Force -Path "$stage\bin" | Out-Null
 
 # 1. RWSM itself, and the WinUI libraries, resources and texts its window needs.
-foreach ($exe in 'rwsm.exe', 'rwsmd.exe', 'RwsmManager.exe', 'rwsmlaunch.exe') {
+foreach ($exe in 'rwsm.exe', 'rwsmd.exe', 'rwsm-vm.exe', 'RwsmManager.exe', 'rwsmlaunch.exe') {
     $p = Join-Path $BinDir $exe
     if (-not (Test-Path $p)) { throw "missing $exe - build first (cmake --build build\native)" }
     # The package ships no Visual C++ runtime; a plain cargo build would need one.
-    if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($p)) -match 'vcruntime140') { throw "$exe needs the Visual C++ runtime - build with cmake, not cargo alone" }
+    $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($p))
+    if ($text -match 'vcruntime140') { throw "$exe needs the Visual C++ runtime - build with cmake, not cargo alone" }
+    if ($exe -eq 'rwsm-vm.exe') {
+        # Without the key (src\rwsm-runtime\build.rs) it builds but can't start macOS.
+        $keyFile = Join-Path $root 'cache\apple-smc.key'
+        if (-not (Test-Path $keyFile) -or -not $text.Contains((Get-Content -Raw $keyFile).Trim())) { throw 'rwsm-vm.exe was built without cache\apple-smc.key' }
+    }
     Copy-Item $p "$stage\bin\" -Force
 }
 if (-not (Test-Path (Join-Path $BinDir 'Microsoft.UI.Xaml.Controls.pri'))) { throw 'missing WinUI files - build first (cmake --build build\native)' }
@@ -52,59 +55,18 @@ foreach ($mui in Get-ChildItem (Join-Path $BinDir '*\*.mui')) {
     New-Item -ItemType Directory -Force -Path "$stage\bin\$($mui.Directory.Name)" | Out-Null
     Copy-Item $mui.FullName "$stage\bin\$($mui.Directory.Name)\" -Force
 }
-foreach ($d in 'agent', 'provision', 'macos27') {
+foreach ($d in 'agent', 'provision') {
     Copy-Dir (Join-Path $root "src\rwsm-guest\$d") "$stage\src\rwsm-guest\$d"
 }
 
-# 2. The runtime owner.
-New-Item -ItemType Directory -Force -Path "$stage\cache\cargo\bin" | Out-Null
-foreach ($exe in 'reims-ctl.exe', 'reims-util.exe') { Copy-Item (Join-Path $root "cache\cargo\bin\$exe") "$stage\cache\cargo\bin\" -Force }
-Copy-Dir (Join-Path $root 'runtime\reims-ctl\prebuilt') "$stage\runtime\reims-ctl\prebuilt"
+# 2. RWSM's extension for macOS, src\rwsm-kext, is made here: the normal build doesn't need Rust's target for Macs.
+& cargo run --quiet --release --locked --manifest-path (Join-Path $root 'src\Cargo.toml') --target-dir (Join-Path $root 'build\native\cargo') -p rwsm-kext -- "$stage\runtime\rwsm-kext"
+if ($LASTEXITCODE -ne 0) { throw "RWSM's extension for macOS couldn't be built. It needs Rust's target for Macs: rustup target add x86_64-apple-darwin" }
 
-# 3. QEMU, as a real folder (reims-ctl loads qemu\current\bin\qemu-system-x86_64.exe).
-#    Only what an x86-64 macOS guest uses: no firmware for other CPUs, no second (windowless)
-#    QEMU build, no developer tools.
-if (-not $QemuDir) { $QemuDir = Join-Path $root 'runtime\reims-ctl\qemu\current' }
-$qemu = (Get-Item -LiteralPath $QemuDir).FullName
-$t = (Get-Item $qemu).Target; if ($t) { $qemu = @($t)[0] }
-$otherCpus = @('edk2-aarch64-*', 'edk2-riscv64-*', 'edk2-loongarch64-*', 'hexagon*', 'hppa-firmware*', 'openbios-*',
-               's390-ccw.img', 'slof.bin', 'skiboot.lid', 'u-boot*', 'palcode-clipper', 'opensbi-*', 'npcm*',
-               'ast27x0_bootrom.bin', 'QEMU,*.bin', 'vof*.bin', 'pnv-pnor.bin', 'qemu_vga.ndrv', 'dtb')
-$devTools  = @('qemu-system-x86_64w.exe', 'qemu-system-aarch64*.exe', 'qemu-io.exe', 'qemu-nbd.exe', 'qemu-storage-daemon.exe', 'qemu-edid.exe',
-               'elf2dmp.exe', '*.exe.debug-orig', '*.pdb', '*.log', '*.jsonl')
-Copy-Dir $qemu "$stage\runtime\reims-ctl\qemu\current" ($otherCpus + $devTools) @('include')
-# These two files are required by the bundled x86-64 QEMU command line. A package
-# without them starts reims-ctl but fails before the guest is created.
-foreach ($asset in 'share\kvmvapic.bin', 'share\efi-virtio.rom') {
-    $p = Join-Path "$stage\runtime\reims-ctl\qemu\current" $asset
-    if (-not (Test-Path $p -PathType Leaf)) { throw "missing required QEMU runtime asset in package: $asset" }
-}
-# The QEMU build must carry RWSM's WHPX fixes (nested-virtualization fallback, startup IPIs for
-# the extra vCPUs). A package from an older build without them failed with
-# "WHPX: Failed to create a virtual processor" on some PCs.
-$qexe = [System.IO.File]::ReadAllBytes("$stage\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe")
-$qtext = [System.Text.Encoding]::ASCII.GetString($qexe)
-# QEMU c143c2f437 and later has the nested-virtualization fallback itself, in its own words.
-foreach ($marker in 'whpx_forward_startup_ipis', 'Failed to enable nested virtualization,') {
-    if (-not $qtext.Contains($marker)) { throw "bundled QEMU lacks the WHPX fix '$marker': build from the fixed QEMU (-QemuDir)" }
-}
-if (Test-Path $strip) {
-    Get-ChildItem "$stage\runtime\reims-ctl\qemu\current\bin\*.exe" | ForEach-Object { & $strip --strip-debug $_.FullName }
-} else { Write-Warning "llvm-strip not found: QEMU ships with debug info (~170 MB more)" }
+# 3. Licences.
+& (Join-Path $PSScriptRoot 'copy-licenses.ps1') -Root $root -Stage $stage
 
-# 4. Licences (QEMU is GPL-2.0: its source is the reims-vgpu checkout's QEMU tree).
-& (Join-Path $PSScriptRoot 'copy-licenses.ps1') -Root $root -Stage $stage -QemuDir $qemu
-foreach ($l in @(@('upstream\reims-vgpu\LICENSE', 'LICENSE-reims-vgpu.txt'), @('upstream\metal2vulkan\LICENSE', 'LICENSE-metal2vulkan.txt'),
-                 @('upstream\maclator\LICENSE', 'LICENSE-maclator.txt'), @('upstream\rebar\LICENSE', 'LICENSE-rebar.txt'))) {
-    $p = Join-Path $root $l[0]; if (Test-Path $p) { Copy-Item $p (Join-Path "$stage\licenses" $l[1]) }
-}
-foreach ($l in Get-ChildItem $qemu -File -Filter 'COPYING*' -ErrorAction SilentlyContinue) { Copy-Item $l.FullName "$stage\licenses\QEMU-$($l.Name).txt" }
-foreach ($l in @('edk2-licenses.txt')) { $p = Join-Path $qemu "share\$l"; if (Test-Path $p) { Copy-Item $p "$stage\licenses\$l" } }
-if ($QemuDir -and (Test-Path (Join-Path $PSScriptRoot 'patches\QEMU-SOURCES.txt'))) {
-    Copy-Dir (Join-Path $PSScriptRoot 'patches') "$stage\licenses\qemu-patches"
-}
-
-# 5. Nothing personal may be in the package.
+# 4. Nothing personal may be in the package.
 $leaks = Get-ChildItem $stage -Recurse -Force | Where-Object {
     $_.FullName -match '\\(webview2|EBWebView|vms|installers|base|snapshots)(\\|$)' -or
     $_.Name -in @('apps.json', 'id_ed25519', 'id_ed25519.pub', 'password', 'runtime-ready.json', 'license-acceptance.json', 'recent-apps.txt') -or

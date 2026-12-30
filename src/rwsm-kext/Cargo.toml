@@ -1,0 +1,8 @@
+[package]
+name = "rwsm-kext"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+license = "Apache-2.0"
+description = "RWSM's kernel extension for macOS 26: one answer that Apple's graphics driver for virtual Macs lacks on Intel"

@@ -1,5 +1,6 @@
 //! Where macOS is kept: RWSM's own folder, or links from there to a folder on another drive.
-use crate::{host, paths, reims, win};
+use crate::vm::config::Toml;
+use crate::{host, paths, win};
 use std::fs;
 use std::io;
 use std::os::windows::io::AsRawHandle;
@@ -62,7 +63,7 @@ fn format_of(volume: &[u16]) -> Option<String> {
     (ok != 0).then(|| win::from_wide(&name))
 }
 
-/// macOS' disk outgrows FAT32's 4 GB, and QEMU's control sockets can't be made on exFAT or FAT32.
+/// macOS' disk outgrows FAT32's 4 GB, and the engine's control sockets can't be made on exFAT or FAT32.
 fn holds_macos(format: &str) -> bool { ["", "NTFS", "REFS"].contains(&format.to_ascii_uppercase().as_str()) }
 
 /// The folder the user chose, or RWSM's own.
@@ -93,7 +94,7 @@ pub fn drive_problem(root: &Path) -> Option<String> {
     format_problem(volume.trim_end_matches('\\'), &format)
 }
 
-/// The same for a folder with a path that is too long: QEMU's control sockets are in RWSM's folder
+/// The same for a folder with a path that is too long: the engine's control sockets are in RWSM's folder
 /// wherever the storage is, and Windows takes 107 characters for them.
 pub fn path_problem(root: &Path) -> Option<String> {
     let most = 107 - "\\runtime\\reims-ctl\\vms\\rwsm-default\\rwsm-cap.sock".len();
@@ -212,13 +213,13 @@ pub fn open_existing(root: &Path, picked: &Path) -> Result<PathBuf, String> {
             its RWSM-Runtime storage folder, or the whole RWSM folder it came from.")?;
     if drive_type(root_of(&vm)) != DRIVE_FIXED { return Err("Choose a runtime on an internal drive. Removable and network drives can't keep it reliably.".into()); }
 
-    let toml = fs::read_to_string(vm.join("vm.toml")).unwrap_or_default();
-    let disk = reims::toml_string(&toml, "disk").filter(|_| toml.contains("profile = \"q35-x86_64\""))
+    let toml = Toml::read(&vm).ok().filter(|t| t.text("", "profile") == Some("q35-x86_64"));
+    let (toml, disk) = toml.as_ref().and_then(|t| Some((t, t.text("", "disk")?)))
         .ok_or("This runtime's vm.toml isn't one RWSM made (no q35-x86_64 profile or disk).")?;
-    if fs::metadata(vm.join(&disk)).map_or(0, |m| m.len()) < 2_000_000_000 {
+    if fs::metadata(vm.join(disk)).map_or(0, |m| m.len()) < 2_000_000_000 {
         return Err(format!("This runtime's disk ({disk}) is missing or too small to hold macOS."));
     }
-    if let Some(file) = ["opencore", "firmware_code", "firmware_vars"].iter().filter_map(|key| reims::toml_string(&toml, key)).find(|file| !vm.join(file).exists()) {
+    if let Some(file) = ["opencore", "firmware_code", "firmware_vars"].iter().filter_map(|key| toml.text("q35", key)).find(|file| !vm.join(file).exists()) {
         return Err(format!("This runtime is incomplete: {file} is missing next to its vm.toml."));
     }
 
@@ -252,7 +253,6 @@ pub fn open_existing(root: &Path, picked: &Path) -> Result<PathBuf, String> {
                 if from.join(file).exists() { fs::copy(from.join(file), keys.join(file))?; }
             }
         }
-        reims::register(root, "rwsm-default", &here)?;
         let config = root.join("runtime\\config");
         fs::write(config.join("runtime-ready.json"), "{\"runtime\":\"full\",\"vm\":\"rwsm-default\"}\n")?;
         fs::write(config.join("setup-cleaned"), "opened existing runtime\n")

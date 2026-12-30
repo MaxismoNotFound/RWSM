@@ -14,8 +14,6 @@ simulator devices may need more. SSD storage is recommended.
 A complete initial setup on an SSD-equipped, hardware-accelerated x64 PC is
 estimated at 40–60 minutes including the download, with substantial variation.
 
-Windows on ARM64 uses Windows x64 emulation for RWSM and QEMU TCG software CPU
-emulation for the x86-64 macOS guest. Setup and CPU-heavy workloads can be several
-times slower. The x64 estimate above is not an ARM64 timing.
-Physical AMD/ARM64 validation coverage remains limited; diagnostic reports help
+Windows on ARM PCs isn't supported.
+Physical AMD validation coverage remains limited; diagnostic reports help
 identify platform-specific failures.

@@ -4,14 +4,15 @@
 //!
 //! The disk to erase is found by what it is, never by a guessed path, and the installer only runs once
 //! diskutil says that the volume is mounted and writable.
-use crate::graphics::{self, Fault, COMPATIBLE, GPU};
+use crate::graphics::{self, Driver, Fault, COMPATIBLE, GPU};
 use crate::log::{self, Level};
 use crate::password::{self, AutoLogin};
 use crate::qmp::Client;
 use crate::runtime::{Runtime, VM};
 use crate::screens::{self, Found, Picture, Step};
 use crate::setup_rules::*;
-use crate::{child, host, opencore, paths, qemu, reims, ssh, storage, win};
+use crate::vm::{self, bootimage, config::Toml, launch};
+use crate::{child, host, paths, qemu, ssh, storage, win};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,7 +79,7 @@ const SIGN_IN_STATUS: &str = "sudo -n true && echo console=$(stat -f %Su /dev/co
 struct Snapshot { state: &'static str, percent: f64, title: String, detail: String, error: String }
 
 /// What setup has to do on this PC.
-struct Plan { installer: Option<PathBuf>, free: Option<u64>, drive: String }
+struct Plan { installer: Option<PathBuf>, download: u64, free: Option<u64>, drive: String }
 
 pub struct Setup {
     root: PathBuf,
@@ -108,9 +109,6 @@ impl Drop for Lock<'_> {
 }
 
 fn sleep(ms: u64) { std::thread::sleep(Duration::from_millis(ms)); }
-
-/// Setup's waits are this many times longer where macOS runs emulated.
-fn slow() -> u64 { if host::runtime_emulated() { 4 } else { 1 } }
 
 fn gb(bytes: u64) -> f64 { bytes as f64 / 1e9 }
 
@@ -162,7 +160,7 @@ impl Setup {
     // ---- what there is to do
 
     fn plan(&self) -> Plan {
-        let made = fs::read_dir(self.root.join("runtime\\reims-ctl\\installers")).into_iter().flatten().flatten().map(|e| e.path())
+        let made = fs::read_dir(vm::installers(&self.root)).into_iter().flatten().flatten().map(|e| e.path())
             .filter(|p| is_installer(&name_of(p)) && usable_path(p) && whole_installer(p)).last();
         let chosen = || {
             let saved = fs::read(paths::config(&self.root, "installer-path.txt")).ok()?;
@@ -170,17 +168,20 @@ impl Setup {
             Some(PathBuf::from(line)).filter(|p| is_installer(&name_of(p)) && usable_path(p) && whole_installer(p))
         };
         let folder = storage::location(&self.root);
-        Plan { installer: made.or_else(chosen), free: host::disk_space(&folder).map(|(free, _)| free), drive: storage::drive_of(&folder) }
+        let installer = made.or_else(chosen);
+        // An interrupted download needs only the rest.
+        let there: u64 = fs::read_dir(vm::installers(&self.root)).into_iter().flatten().flatten()
+            .filter(|e| name_of(&e.path()).ends_with("-offline-installer.img.part")).filter_map(|e| Some(e.metadata().ok()?.len())).sum();
+        Plan { download: if installer.is_some() { 0 } else { DOWNLOAD.saturating_sub(there) }, installer, free: host::disk_space(&folder).map(|(free, _)| free), drive: storage::drive_of(&folder) }
     }
 
     /// `notice`: what the user has to know about the storage since the start.
     pub fn plan_json(&self, notice: &str) -> Value {
         let p = self.plan();
         let whpx = host::probe_whpx(true);
-        let emulated = host::runtime_emulated();
-        let problem = if emulated { None } else { host::whpx_unavailable_message(&whpx) };
+        let problem = host::whpx_unavailable_message(&whpx);
         let reuse = p.installer.is_some();
-        let download = if reuse { 0 } else { DOWNLOAD };
+        let download = p.download;
         let kind = storage::drive_kind(&p.drive);
         let mut minutes = if reuse { 45 } else { 75 };
         let mut faster = None;
@@ -188,10 +189,9 @@ impl Setup {
             minutes = if reuse { 100 } else { 130 };   // measured: 80 min for the 92 % step alone on USB
             faster = storage::faster_drive(&p.drive, download + DISK_PEAK + 5_000_000_000);
         }
-        if emulated { minutes *= 4; }
         let (fast, fast_kind, fast_free) = faster.unwrap_or_default();
         json!({
-            "reuse_installer": reuse, "whpx_ready": problem.is_none(), "whpx_problem": problem.unwrap_or_default(), "emulated": emulated,
+            "reuse_installer": reuse, "whpx_ready": problem.is_none(), "whpx_problem": problem.unwrap_or_default(),
             "macos_name": p.installer.as_deref().map_or("macOS Tahoe".into(), |i| macos_name(&name_of(i))),
             "download_bytes": download, "disk_needed_bytes": download + DISK_PEAK, "free_bytes": p.free.unwrap_or(0),
             "drive": p.drive, "drive_kind": kind, "fast_drive": fast, "fast_drive_kind": fast_kind, "fast_drive_free": fast_free,
@@ -261,72 +261,51 @@ impl Setup {
     fn vm_dir(&self) -> &Path { self.runtime.vm_dir() }
     fn up(&self) -> bool { self.qmp().status(QMP).is_some() }
     fn ready(&self) -> bool { paths::config(&self.root, "runtime-ready.json").exists() }
-    /// It has macOS 27, which has no compatible graphics.
-    fn has_27(&self) -> bool { self.vm_dir().join(opencore::RECOVERY).exists() }
     fn installing_mark(&self) -> PathBuf { self.vm_dir().join("rwsm-installing") }
     fn disk_size(&self) -> u64 { fs::metadata(self.vm_dir().join("disk.qcow2")).map_or(0, |m| m.len()) }
 
-    fn reims(&self, args: &[&str]) -> Result<String, String> {
-        let starting = args[0] == "start";
-        if starting {
-            // Another program on the SSH port made QEMU's forward fail, and setup then waited 20 minutes
-            // at 96 % for a sign-in that could never connect.
-            let port = ssh::port(&self.root);
-            if !self.up() && !ssh::port_free(port) {
-                if let Some(next) = ssh::free_port(port).filter(|&p| p != port) {
-                    if self.reims(&["set", VM, "--ssh-port", &next.to_string()]).is_ok() { self.log(&format!("SSH port {port} is used by another program; using {next}")); }
-                }
-            }
-            log::keep_previous_run(&self.root, self.vm_dir());
-        }
-        let mut out = Vec::new();
-        let code = child::stream(&mut reims::command(&self.root, args), Duration::MAX, &mut |chunk| {
-            out.extend_from_slice(chunk);
-            // The percentages are those of each step of the download, so they go back to zero.
-            let Some(end) = out.iter().rposition(|&b| b == b'%') else { return };
-            let begin = out[..end].iter().rposition(|b| !b.is_ascii_digit() && *b != b'.').map_or(0, |i| i + 1);
-            let percent = String::from_utf8_lossy(&out[begin..end]);
-            let mut s = self.now();
-            if s.state == "downloading" && percent.parse().is_ok_and(|p: f64| p <= 100.0) {
-                s.detail = format!("Current download step: {percent}% (the download has several steps)");
-            }
-        }).unwrap_or(-1);
-        let out = String::from_utf8_lossy(&out).into_owned();
-        let args = args.join(" ");
-        self.log(&format!("reims-ctl {args} -> {code}\n{}", &out[out.ceil_char_boundary(out.len().saturating_sub(4000))..]));
-        if code == 0 { return Ok(out); }
-        log::command_failure(&self.root, "setup", &args, code, &out);
-        // A GPU below reims-vgpu's floor (Intel Iris Xe lacks shaderInt64) makes QEMU exit at once.
-        if starting && graphics::fault_in_log(&(out.clone() + &self.runtime.qemu_log(64 << 10))) == Some(Fault::BelowFloor) && self.use_compatible(Fault::BelowFloor) {
-            return self.reims(&["start", VM]);
-        }
+    fn start_vm(&self) -> Result<(), String> {
+        // Another program on the SSH port made the engine end, and setup then waited 20 minutes
+        // at 96 % for a sign-in that could never connect.
+        self.runtime.ensure_free_ssh_port();
+        let Err(out) = launch::start(&self.root, VM) else { return Ok(()) };
+        self.log(&format!("the VM didn't start: {}", &out[out.ceil_char_boundary(out.len().saturating_sub(4000))..]));
+        if self.runtime.refusal(&out).is_some_and(|fault| self.use_compatible(fault)) { return launch::start(&self.root, VM); }
         Err(out)
     }
 
+    fn kill_vm(&self) { let _ = launch::stop(&self.root, VM, true); }
+
     /// VMware SVGA draws on every PC. Settings > Graphics says why it is on and can switch back.
     fn use_compatible(&self, fault: Fault) -> bool {
-        if self.runtime.graphics() != GPU || self.has_27() || self.reims(&["set", VM, "--graphics", COMPATIBLE]).is_err() { return false; }
+        if self.runtime.graphics() != GPU || self.runtime.use_graphics(COMPATIBLE).is_err() { return false; }
         self.log(&format!("{}: continuing with compatible graphics (VMware SVGA)", fault.name()));
         self.runtime.record_fallback(fault);
         true
     }
 
-    /// Ends QEMU through its own commands: killed, it loses the index entries of the disk's image that it
+    /// Chooses compatible graphics for a GPU that would only be refused.
+    fn check_gpu(&self, vulkan: Option<(u32, u32, u32)>) {
+        if graphics::below_floor(vulkan) { self.use_compatible(Fault::BelowFloor); }
+        if vulkan.is_none() { self.use_compatible(Fault::NoVulkan); }
+    }
+
+    /// Ends the engine through its own commands: killed, it loses the index entries of the disk's image that it
     /// still holds, and with them what macOS just wrote.
-    fn quit_qemu(&self) {
+    fn quit_engine(&self) {
         for command in [r#"{"execute":"stop"}"#, r#"{"execute":"quit"}"#] { let _ = self.qmp().execute(command, Duration::from_secs(30)); }
         for _ in 0..60 { if self.runtime.pid() == 0 { return; } sleep(1000); }
     }
 
     /// Off, really gone (it holds the SSH port and the disk for a moment longer) and on again.
     fn restart_vm(&self) -> bool {
-        let _ = self.reims(&["stop", VM, "--force"]);
+        self.kill_vm();
         for _ in 0..30 { if !self.up() { break; } sleep(1000); }
         sleep(3000);
         for _ in 0..4 {
-            if self.reims(&["start", VM]).is_ok() { return true; }
+            if self.start_vm().is_ok() { return true; }
             self.log("start failed, retrying");
-            let _ = self.reims(&["stop", VM, "--force"]);
+            self.kill_vm();
             sleep(5000);
         }
         false
@@ -342,12 +321,12 @@ impl Setup {
         let attempt = self.crash_restarts.fetch_add(1, Relaxed) + 1;
         if attempt > 6 { return Err("The macOS runtime repeatedly stopped during setup. Your installer and disk are preserved; save a diagnostic report.".into()); }
         self.log(&format!("setup runtime stopped ({state}); restarting the existing disk, attempt {attempt}"));
-        self.reims(&["stop", VM, "--force"]).and_then(|_| self.reims(&["start", VM]))
+        launch::stop(&self.root, VM, true).and_then(|_| self.start_vm())
             .map_err(|_| "RWSM couldn't restart the stopped macOS runtime. Your installer and disk are preserved.")?;
         Ok(true)
     }
 
-    /// QEMU pauses the disk on a full drive, and setup then stayed at its percentage without a word.
+    /// The engine pauses the disk on a full drive, and setup then stayed at its percentage without a word.
     fn check_space(&self, needed: u64) -> Result<(), String> {
         let folder = if self.vm_dir().exists() { self.vm_dir().into() } else { storage::location(&self.root) };
         let Some((free, _)) = host::disk_space(&folder).filter(|(free, _)| *free < needed) else { return Ok(()) };
@@ -522,25 +501,15 @@ impl Setup {
 
     // ---- installing macOS
 
-    /// A VM without its vm.toml (its folder was deleted, or the PC stopped while it was made) blocks
-    /// `create` for good. Clears what blocks and keeps the files; false when it isn't this installation's.
-    fn clear_broken(&self, out: &str) -> bool {
-        let listed = out.contains(&format!("a VM named {VM} already exists"));
-        if !listed && !out.contains("is not empty: choose a new or empty directory") { return false; }
-        if listed {
-            let Some(config) = std::env::var_os("REIMS_CTL_CONFIG_DIR") else { return false };
-            if !reims::is_stale(&Path::new(&config).join("vms.toml"), VM, self.vm_dir()) { return false; }
-        }
-        if self.up() { return false; }
-        let Ok(kept) = reims::set_aside(self.vm_dir()) else { return false };
-        if let Some(kept) = kept { self.log(&format!("the runtime's settings (vm.toml) are gone; its other files are kept in {}", kept.display())); }
-        if listed && self.reims(&["delete", VM, "--yes", "--keep-files"]).is_err() { return false; }
-        self.log("cleared a broken runtime entry; creating the runtime again");
-        true
-    }
-
     fn create(&self) -> Result<(), String> {
         if self.runtime.installed() { self.log("reusing existing runtime definition"); return Ok(()); }
+        // Without its vm.toml (the PC stopped while it was made, or someone deleted it) the VM is made
+        // again beside its other files.
+        match vm::set_aside(self.vm_dir()) {
+            Ok(Some(kept)) => self.log(&format!("the runtime's settings (vm.toml) are gone; its other files are kept in {}", kept.display())),
+            Ok(None) => {}
+            Err(()) => return Err("The runtime's folder is in use by another program. Restart Windows, then try again.".into()),
+        }
         let installer = self.plan().installer;
         match installer {
             Some(_) => self.set("creating", 2.0, "Preparing macOS", "Using the installer already on this PC"),
@@ -548,23 +517,18 @@ impl Setup {
         }
         let host_mib = host::memory().0 >> 20;
         // More while it installs, on PCs that have plenty.
-        let memory = format!("{}M", if host_mib >= 24 * 1024 { 8192 } else { memory_mib(if host_mib == 0 { 16384 } else { host_mib }, "") });
+        let memory_mib = if host_mib >= 24 * 1024 { 8192 } else { memory_mib(if host_mib == 0 { 16384 } else { host_mib }, "") };
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let cpus = if threads >= 16 { "8" } else if threads >= 12 { "6" } else { "4" };
-        let port = ssh::free_port(2222).unwrap_or(2222).to_string();
-        // The installer that is there, by name: a newer one at Apple must not start another download.
-        let file = installer.map(|i| i.to_string_lossy().into_owned());
-        let source: &[&str] = match &file { Some(file) => &["--installer", file], None => &["--macos", "tahoe", "--offline"] };
-        // Silent and without a network until the account exists: Setup Assistant can speak its questions.
-        let args = [&["create", VM], source, &["--memory", &memory, "--cpus", cpus, "--ssh-port", &port, "--network", "false", "--audio", "false"]].concat();
-        let made = self.reims(&args).or_else(|out| if self.clear_broken(&out) { self.reims(&args) } else { Err(out) });
-        if let Err(out) = made {
-            return Err(if out.contains(&format!("a VM named {VM} already exists")) {
-                "A RWSM runtime with this name is already registered elsewhere. Save a diagnostic report so the existing runtime can be located safely."
-            } else { create_failure(&out) }.into());
-        }
-        let _ = self.reims(&["set", VM, "--env", "REIMS_VGPU_WINDOW=1"]);
-        if graphics::below_floor(host::probe_gpu().vulkan) { self.use_compatible(Fault::BelowFloor); }
+        let cpus = if threads >= 16 { 8 } else if threads >= 12 { 6 } else { 4 };
+        // The installer that is there: a newer one at Apple must not start another download.
+        let new = vm::create::New { installer, cpus, memory_mib, ssh_port: ssh::free_port(2222).unwrap_or(2222) };
+        vm::create::create(&self.root, VM, &new, &|done, all| {
+            self.now().detail = format!("{:.1} of {:.1} GB downloaded", done as f64 / 1e9, all as f64 / 1e9);
+        }).map_err(|failure| {
+            self.log(&format!("the VM couldn't be made ({:?}): {}", failure.problem, failure.detail));
+            create_failure(&failure)
+        })?;
+        self.check_gpu(host::probe_gpu().vulkan);
         self.set_install_options();
         Ok(())
     }
@@ -580,9 +544,9 @@ impl Setup {
         // took it for stopped and started it for ever.
         if !qemu::has_main_socket(&toml, self.vm_dir()) && self.runtime.pid() != 0 {
             self.log("the runtime is running without RWSM's QMP socket (made by an older RWSM); restarting it");
-            if self.reims(&["stop", VM]).is_err() { let _ = self.reims(&["stop", VM, "--force"]); }
+            if launch::stop(&self.root, VM, false).is_err() { self.kill_vm(); }
         }
-        let _ = self.reims(&["set", VM, "--extra-args", &args]);
+        let _ = self.runtime.change("setup's options", |t| t.set_list("", "extra_args", &args));
     }
 
     /// Whether an installed macOS came up instead of the installer: its account answers, or its Setup
@@ -603,12 +567,12 @@ impl Setup {
         // past, or has lost the disks startosinstall unmounted. It stayed up for the report.
         if self.recovery_failed.swap(false, Relaxed) && self.up() {
             self.log("retry: restarting the macOS installer from a clean start");
-            self.quit_qemu();
-            if self.runtime.pid() != 0 { let _ = self.reims(&["stop", VM, "--force"]); }
+            self.quit_engine();
+            self.kill_vm();
         }
         self.set_install_options();
-        if !self.up() { self.reims(&["start", VM]).map_err(|out| start_failure(&out, "The macOS installer didn't start."))?; }
-        let limit = 600 * slow();
+        if !self.up() { self.start_vm().map_err(|out| start_failure(&out, "The macOS installer didn't start."))?; }
+        let limit = 600;
         let mut drawn = false;
         for t in (0..limit).step_by(5) {
             if self.recover_stopped()? { sleep(5000); continue; }
@@ -627,16 +591,15 @@ impl Setup {
     }
 
     fn start_installer(&self) -> Result<(), String> {
-        let slow = slow();
         self.set("disk", 46.0, "Preparing the disk", "");
         // The internal disk that holds neither OpenCore nor the installer. One that already has "Macintosh
         // HD" (an interrupted run) is kept.
         let prepare = format!("if ( {FIND_TARGET} ); then true; elif [ -e '/Volumes/Macintosh HD' ] || [ -e /Volumes/MacintoshHD ]; then false; else T=; for d in $(diskutil list internal physical | grep '^/dev/disk' | cut -d' ' -f1); do diskutil list $d | grep -qE 'OPENCORE|Installer|RECOVERY' || T=$d; done; [ -n \"$T\" ] && diskutil eraseDisk APFS 'Macintosh HD' GPT $T; fi");
-        if !self.run("disk preparation", &prepare, None, 180 * slow, &|_| {}).ok_or("RWSM couldn't send the disk preparation command. Save a diagnostic report.")? {
+        if !self.run("disk preparation", &prepare, None, 180, &|_| {}).ok_or("RWSM couldn't send the disk preparation command. Save a diagnostic report.")? {
             return Err("The disk for macOS couldn't be prepared.".into());
         }
         // A mounted, writable volume, never a folder of that name on Recovery's read-only disk.
-        if !self.run("disk selection", FIND_TARGET, None, 60 * slow, &|_| {}).ok_or("RWSM couldn't check the prepared disk. Save a diagnostic report.")? {
+        if !self.run("disk selection", FIND_TARGET, None, 60, &|_| {}).ok_or("RWSM couldn't check the prepared disk. Save a diagnostic report.")? {
             return Err("The prepared disk wasn't available to the installer.".into());
         }
 
@@ -649,7 +612,7 @@ impl Setup {
             s.percent = 50.0 + (t as f64 / 60.0).min(7.0);
             s.detail = format!("Preparing the local installer; {} min elapsed. Your downloaded installer is kept.", t / 60);
         };
-        if !self.run("installer copy", &copy, Some("/tmp/rwsm-copy.log"), 7200 * slow, &progress).ok_or("RWSM couldn't send the installer copy command. Save a diagnostic report.")? {
+        if !self.run("installer copy", &copy, Some("/tmp/rwsm-copy.log"), 7200, &progress).ok_or("RWSM couldn't send the installer copy command. Save a diagnostic report.")? {
             return Err("The macOS installer couldn't be copied to the disk.".into());
         }
 
@@ -674,18 +637,17 @@ impl Setup {
     /// is only a recognised first screen of the new macOS: a file's size and a lit screen prove nothing.
     /// False: the VM is back in Recovery, where nothing installs any more.
     fn wait_installed(&self) -> Result<bool, String> {
-        let slow = slow();
         let done = |why: &str| { self.log(why); let _ = fs::remove_file(self.installing_mark()); };
         // At most the ~20 GB after the copy: a resumed installation may already have most of macOS.
         let start = self.disk_size().min(20 << 30);
         // With macOS fully written, a black first boot needs no long wait to be told from an installation.
-        let dark_limit = if self.disk_size() >= INSTALLED { 10 * 60 } else { 45 * 60 } * slow;
+        let dark_limit = if self.disk_size() >= INSTALLED { 10 * 60 } else { 45 * 60 };
         let began = Instant::now();
         let (mut last_size, mut quiet_since, mut card_since, mut woken) = (self.disk_size(), None, None, None::<u64>);
         let (mut saw_dark, mut traced, mut minute) = (false, None, None);
         let (mut dark, mut recovery) = (Stuck::default(), Stuck::default());
         let mut t = 0;
-        while t < 4 * 3600 * slow {
+        while t < 4 * 3600 {
             if minute.is_some() { sleep(if t < 180 { 5000 } else { 10_000 }); }
             t = began.elapsed().as_secs();
             if minute != Some(t / 60) {
@@ -694,7 +656,7 @@ impl Setup {
             }
             if !self.up() {   // macOS powered off instead of restarting
                 self.log("runtime stopped during install; starting it again");
-                let _ = self.reims(&["start", VM]);
+                let _ = self.start_vm();
                 continue;
             }
             if self.recover_stopped()? { continue; }
@@ -715,7 +677,7 @@ impl Setup {
                 // startosinstall runs in Terminal, which hides Recovery's window: seeing it means that
                 // nothing installs. Setup waited there for up to 4 hours.
                 let in_recovery = screens::recovery_window_visible(&p) || screens::language_picker(&p).is_some();
-                if recovery.seconds(in_recovery, t, size).is_some_and(|s| s >= 120 * slow) {
+                if recovery.seconds(in_recovery, t, size).is_some_and(|s| s >= 120) {
                     done("the installation stopped: macOS restarted into Recovery");
                     return Ok(false);
                 }
@@ -727,7 +689,7 @@ impl Setup {
                 }
                 if found.is_none() && screens::card_visible(&p) {
                     let since = *card_since.get_or_insert(t);
-                    if saw_dark && t >= 8 * 60 * slow && t - since >= 90 * slow && quiet_for >= 120 * slow {
+                    if saw_dark && t >= 8 * 60 && t - since >= 90 && quiet_for >= 120 {
                         done("macOS initial setup detected (unrecognised Setup Assistant screen, disk quiet); starting RWSM account setup");
                         return Ok(true);
                     }
@@ -757,7 +719,7 @@ impl Setup {
             let mut s = self.now();
             s.percent = s.percent.max((58.0 + grown * 34.0).min(92.0));
         }
-        Err(format!("Installing macOS took longer than {} hours and was stopped.{}", 4 * slow, nested_note()))
+        Err(format!("Installing macOS took longer than 4 hours and was stopped.{}", nested_note()))
     }
 
     // ---- the account
@@ -820,7 +782,7 @@ impl Setup {
     fn pick_recovery(&self) -> bool {
         let q = self.qmp();
         let selection = || self.screen().and_then(|p| screens::boot_menu_selection(&p));
-        let Some(from) = (0..300 * slow()).find_map(|_| { sleep(200); selection() }) else { self.log("the boot menu didn't show"); return false };
+        let Some(from) = (0..300).find_map(|_| { sleep(200); selection() }) else { self.log("the boot menu didn't show"); return false };
         q.key("right");
         for _ in 0..10 {
             sleep(200);
@@ -872,7 +834,7 @@ impl Setup {
             // progress bar moves). Nothing but the shortcut is sent until Terminal is seen: Return in
             // Recovery's window would start restoring.
             let (mut before, mut settled, mut opened) = (0, 0, false);
-            for t in (0..300 * slow()).step_by(5) {
+            for t in (0..300).step_by(5) {
                 sleep(5000);
                 let look = self.look();
                 settled = if look.is_some_and(|l| l != 0 && l == before) { settled + 1 } else { 0 };
@@ -915,54 +877,44 @@ impl Setup {
         done?;
 
         self.set("first_boot", 96.0, "Starting macOS", "First sign-in");
-        self.reims(&["set", VM, "--network", "true"]).map_err(|_| "RWSM couldn't enable the macOS runtime's network for first sign-in.")?;
-        self.reims(&["set", VM, "--audio", "true"]).map_err(|_| "RWSM couldn't enable audio for the macOS runtime.")?;
+        self.runtime.change("network and sound on", |t| { t.set("network", "enabled", true); t.set("audio", "enabled", true); })
+            .map_err(|_| "RWSM couldn't enable the macOS runtime's network for first sign-in.")?;
         if !self.restart_vm() { return Err("macOS didn't start after setup.".into()); }
         self.wait_signed_in()
     }
 
+    /// Whether OpenCore shows its boot menu, where Recovery can be chosen.
+    fn set_boot_menu(&self, shown: bool) -> bool {
+        let done = Toml::read(self.vm_dir()).and_then(|toml| bootimage::update(&self.root, self.vm_dir(), &toml, &self.runtime.graphics(), Some(shown)));
+        if let Err(why) = &done { self.log(&format!("first-boot setup: couldn't turn the boot menu {}: {why}", if shown { "on" } else { "off again; it only delays each start by 5 s" })); }
+        done.is_ok()
+    }
+
     fn make_account(&self, folder: &Path) -> Result<(), String> {
         // By force: Setup Assistant ignores the power button, and its disk has nothing to lose yet.
-        let _ = self.reims(&["stop", VM, "--force"]);
-        self.reims(&["set", VM, "--extra-args", &qemu::payload_args(folder, self.vm_dir())])
+        self.kill_vm();
+        self.runtime.change("setup's files", |t| t.set_list("", "extra_args", &qemu::payload_args(folder, self.vm_dir())))
             .map_err(|_| "RWSM couldn't attach its setup files to Recovery. Save a diagnostic report.")?;
-        // A runtime with macOS 27 keeps 26's OpenCore for Recovery: used for this start only.
-        let has_27 = self.has_27();
-        let mut switched = false;
-        if has_27 && !self.runtime.starts_26() {
-            let done = opencore::switch(self.vm_dir(), true);
-            switched = done.is_ok();
-            self.log(&match done {
-                Ok(()) => "first-boot setup: Recovery with macOS 26's OpenCore (macOS 27 runtime)".into(),
-                Err(why) => format!("first-boot setup: couldn't switch to macOS 26's OpenCore: {why}"),
-            });
-        }
-        // Not with macOS 27: reims-ctl would make 26's image again under a name of its own.
-        let boot_menu = !has_27 && self.reims(&["update-opencore", VM, "--boot-selection=true"]).is_ok();
+        let boot_menu = self.set_boot_menu(true);
 
         let mut done = Err("RWSM couldn't start macOS's recovery system to finish the setup.".to_string());
         if self.boot_recovery(boot_menu) {
             self.set("first_boot", 95.0, "Setting up macOS for RWSM", "Account, sign-in and remote access");
             let command = r#"P=$(dirname "$(ls /Volumes/*/rwsm-offline-setup.sh | head -1)") && { sh "$P/rwsm-offline-setup.sh" "$P" > /tmp/rwsm-offline.log 2>&1 || { tail -n 16 /tmp/rwsm-offline.log; sleep 15; false; }; }"#;
             if self.type_command(command, None) && self.wait_verdict(300, &|_| self.keep_picture("last-account-screen.ppm")) == Some(Verdict::Done) {
-                // macOS's sync only queues the writes: give them time before QEMU ends.
+                // macOS's sync only queues the writes: give them time before the engine ends.
                 self.type_command("sync; sync", None);
                 sleep(10_000);
-                self.quit_qemu();
+                self.quit_engine();
                 done = Ok(());
             } else {
                 done = Err("macOS couldn't be set up for RWSM.".into());
             }
         }
-        let _ = self.reims(&["stop", VM, "--force"]);
-        if boot_menu && self.reims(&["update-opencore", VM, "--boot-selection=false"]).is_err() {
-            self.log("first-boot setup: couldn't turn the boot menu off again; it only delays each start by 5 s");
-        }
-        if switched {
-            if let Err(why) = opencore::switch(self.vm_dir(), false) { self.log(&format!("first-boot setup: couldn't switch back to macOS 27's OpenCore: {why}")); }
-        }
+        self.kill_vm();
+        if boot_menu { self.set_boot_menu(false); }
         // The everyday options from the first sign-in on, so that apps start fast without another restart.
-        let _ = self.reims(&["set", VM, "--extra-args", &qemu::runtime_args(self.vm_dir())]);
+        let _ = self.runtime.change("the runtime's options", |t| t.set_list("", "extra_args", &qemu::runtime_args(self.vm_dir())));
         done
     }
 
@@ -979,7 +931,6 @@ impl Setup {
     /// Waits for RWSM's user on its desktop, and helps where macOS is known to hang.
     fn wait_signed_in(&self) -> Result<(), String> {
         self.set("first_boot", 96.0, "Starting macOS", "Finishing first sign-in");
-        let slow = slow();
         let began = Instant::now();
         let new_install = !self.ready();
         // Remembers the one restart of a new installation, so that it can't happen again and again.
@@ -992,7 +943,7 @@ impl Setup {
         let (mut last_step, mut same_clicks) = (None, 0);
         let (mut stops, mut gpu_stops, mut unstuck, mut buddy_skips, mut last_skip) = (0, 0, false, 0, None::<u64>);
         let (mut login_checked, mut login_ready, mut login_restarted) = (false, false, false);
-        while began.elapsed().as_secs() < 20 * 60 * slow {
+        while began.elapsed().as_secs() < 20 * 60 {
             let t = began.elapsed().as_secs();
             let every = |last: Option<u64>, seconds| last.is_none_or(|l| t - l >= seconds);
             let since = |start: Option<u64>| start.map_or(0, |s| t - s);
@@ -1002,19 +953,25 @@ impl Setup {
                     stops += 1;
                     if stops > 6 { return Err("The macOS runtime repeatedly stopped during first sign-in. Save a diagnostic report.".into()); }
                     self.log(&format!("runtime stopped during first sign-in; starting it again (attempt {stops})"));
-                    // A GPU driver that crashes QEMU minutes into every start (Intel UHD 630) never gets better.
+                    // A GPU driver that crashes the engine minutes into every start (Intel UHD 630) never gets better.
                     if let Some(fault @ (Fault::DriverCrash | Fault::DeviceLost)) = self.runtime.gpu_fault() {
                         self.log(&format!("the GPU stopped macOS ({})", fault.name()));
                         gpu_stops += 1;
                         if gpu_stops >= 2 && self.use_compatible(fault) { stops = 0; }
                     }
-                    let _ = self.reims(&["start", VM]);
+                    let _ = self.start_vm();
                     (welcome, stalled) = (None, None);
                     sleep(5000);
                     continue;
                 }
             }
             if self.recover_stopped()? { (welcome, stalled) = (None, None); sleep(5000); continue; }
+            // Nothing shows with a Metal driver that RWSM's extension doesn't know. The service looks into it once macOS can be reached.
+            if matches!(self.runtime.metal_driver(), Some(Driver::Unknown | Driver::OtherKernel)) && self.use_compatible(Fault::UnknownDriver) {
+                self.restart_vm();
+                (welcome, stalled) = (None, None);
+                continue;
+            }
             if self.signed_in(8000) { self.log(&format!("first-boot setup: runtime reachable after {t} s")); return Ok(()); }
             self.now().detail = format!("Waiting for the macOS desktop; {} min elapsed.", t / 60);
 
@@ -1076,7 +1033,7 @@ impl Setup {
                             });
                             if login == AutoLogin::Restored { self.restart_macos(); (welcome, stalled) = (None, None); continue; }
                         }
-                        if !may_restart && auto_login_restart_due(login_ready, login_restarted, at_login_window, since(stalled), 180 * slow) {
+                        if !may_restart && auto_login_restart_due(login_ready, login_restarted, at_login_window, since(stalled), 180) {
                             login_restarted = true;
                             self.log("still at the login window with automatic login set up; restarting macOS once");
                             self.restart_macos();
@@ -1096,7 +1053,7 @@ impl Setup {
             }
             blocked = step.map(|s| blocked.filter(|(b, _)| *b == s).unwrap_or((s, t)));
             if may_restart {
-                if let Some((step, _)) = blocked.filter(|(_, s)| t - s >= 360 * slow).filter(|_| !self.reachable(8000)) {
+                if let Some((step, _)) = blocked.filter(|(_, s)| t - s >= 360).filter(|_| !self.reachable(8000)) {
                     let _ = fs::write(&mark, "one forced restart: setup screen without SSH\n");
                     may_restart = false;
                     self.log(&format!("setup screen {step:?} unchanged for 6 minutes without SSH; restarting macOS once"));
@@ -1105,7 +1062,7 @@ impl Setup {
                     continue;
                 }
                 let (welcome_for, stalled_for) = (since(welcome), since(stalled));
-                if sign_in_restart_due(may_restart, welcome_for, stalled_for) && (stalled_for >= 180 * slow || self.reachable(10_000)) {
+                if sign_in_restart_due(may_restart, welcome_for, stalled_for) && (stalled_for >= 180 || self.reachable(10_000)) {
                     // The account works, but macOS hangs before its desktop. One restart solves that on Tahoe.
                     let why = if welcome_restart_due(may_restart, welcome_for) { "final Welcome animation stalled for 120 s" } else { "SSH reachable for 180 s without desktop progress" };
                     fs::write(&mark, format!("one graceful restart: {why}\n")).map_err(|_| "RWSM couldn't save its setup recovery state. Save a diagnostic report.")?;
@@ -1124,14 +1081,12 @@ impl Setup {
 
     fn finish(&self) -> Result<(), String> {
         self.set("finishing", 97.0, "Finishing up", "");
-        let _ = self.reims(&["eject", VM]);
-        let _ = self.reims(&["set", VM, "--network", "true"]);
-        // macOS's own screen had a window while it installed. From now on it is never shown.
-        let _ = self.reims(&["set", VM, "--env", "REIMS_VGPU_WINDOW=0"]);
         let host_mib = host::memory().0 >> 20;
-        if host_mib >= 24 * 1024 && self.runtime.toml().contains("memory_mib = 8192") {   // the extra memory of create()
-            let _ = self.reims(&["set", VM, "--memory", &format!("{}M", memory_mib(host_mib, ""))]);
-        }
+        self.runtime.change("macOS is installed", |t| {
+            t.remove("q35", "installer");
+            t.set("network", "enabled", true);
+            if host_mib >= 24 * 1024 && t.number("", "memory_mib") == Some(8192) { t.set("", "memory_mib", memory_mib(host_mib, "") as i64); }   // the extra memory of create()
+        }).map_err(|_| "RWSM couldn't save that macOS is ready. Check free space, then try again.")?;
         fs::write(paths::config(&self.root, "runtime-ready.json"), "{\"runtime\":\"full\",\"vm\":\"rwsm-default\"}\n")
             .map_err(|_| "RWSM couldn't save that macOS is ready. Check free space, then try again.")?;
         let _ = fs::remove_file(self.installing_mark());
@@ -1159,7 +1114,7 @@ impl Setup {
         if mark.exists() && !self.up() {
             self.log("retry: continuing the installation already launched on the existing disk");
             self.set_install_options();
-            self.reims(&["start", VM]).map_err(|out| start_failure(&out, "The existing macOS installation couldn't be resumed. Save a diagnostic report."))?;
+            self.start_vm().map_err(|out| start_failure(&out, "The existing macOS installation couldn't be resumed. Save a diagnostic report."))?;
         }
         if self.up() {
             if self.reachable(10_000) {
@@ -1183,12 +1138,6 @@ impl Setup {
             }
             if self.wait_installed()? { break; }
             if attempt == 2 { return Err("macOS kept restarting into Recovery instead of installing. Save a diagnostic report. Your downloaded installer is kept.".into()); }
-            // QEMU's NVMe can time out under WHPX on some AMD PCs, which panics macOS back into Recovery
-            // every time. The restart applies it.
-            if attempt == 1 && self.reims(&["set", VM, "--disk-controller", "ahci"]).is_ok() {
-                self.log("switching the disk to SATA for the last attempt");
-                self.recovery_failed.store(true, Relaxed);
-            }
             self.log("starting the installation again");
         }
         self.set_up_account()?;
@@ -1198,21 +1147,16 @@ impl Setup {
     /// What can't work is said before a 20 GB download.
     fn check_pc(&self) -> Result<(), String> {
         if !ssh::tools_available() { return Err(ssh::TOOLS_MISSING.into()); }
-        if !self.root.join("cache\\cargo\\bin\\reims-ctl.exe").exists() { return Err("RWSM's runtime components are missing. Reinstall RWSM.".into()); }
+        if !launch::engine().exists() || vm::kexts(&self.root).is_err() { return Err("RWSM's runtime components are missing. Reinstall RWSM.".into()); }
+        if self.runtime.is_macos27() { return Err(crate::runtime::HAS_27.into()); }
         if let Some(problem) = storage::path_problem(&self.root).or_else(|| storage::drive_problem(&self.root)) { return Err(problem); }
-        if host::runtime_emulated() {
-            self.log(&format!("runtime emulated by QEMU's TCG: setup waits {}x longer", slow()));
-        } else {
-            let whpx = host::probe_whpx(true);
-            if let Some(problem) = host::whpx_unavailable_message(&whpx) { self.log("WHPX preflight failed"); return Err(problem); }
-        }
+        if let Some(problem) = host::whpx_unavailable_message(&host::probe_whpx(true)) { self.log("WHPX preflight failed"); return Err(problem); }
         if !self.up() {
             if let Some(vm) = host::virtual_machine() { self.log(&format!("Windows runs in a virtual machine: {vm}")); }
             let gpu = host::probe_gpu();
             self.log(&format!("GPU: {}, {}", gpu.name, gpu.vulkan.map_or("no Vulkan driver".into(), |(a, b, _)| format!("Vulkan {a}.{b}"))));
-            if gpu.vulkan.is_none() { return Err(start_failure(NO_VULKAN, "")); }
-            // A runtime from before this check still asks for reims-vgpu, which refuses such a GPU.
-            if self.runtime.installed() && graphics::below_floor(gpu.vulkan) { self.use_compatible(Fault::BelowFloor); }
+            // A runtime from before this check still asks for the GPU.
+            if self.runtime.installed() { self.check_gpu(gpu.vulkan); }
             let needed = memory_mib(host::memory().0 >> 20, &self.runtime.toml());
             if !enough_memory(host::commit_available(), needed) {
                 return Err(format!("Windows does not have enough available committed memory to start macOS ({needed} MiB needed, plus overhead). Close other apps or enable a system-managed Windows paging file, then try again. Downloaded installer files are kept."));
@@ -1221,7 +1165,7 @@ impl Setup {
         if !self.ready() {
             // What is still to be written; a resumed setup needs only the rest.
             let p = self.plan();
-            let still = if p.installer.is_some() { 0 } else { DOWNLOAD } + DISK_PEAK.saturating_sub(self.disk_size());
+            let still = p.download + DISK_PEAK.saturating_sub(self.disk_size());
             if let Some(free) = p.free.filter(|&f| f < still) {
                 return Err(format!("Not enough free space on {}: setup needs about {:.1} GB more, and {:.1} GB is free. Free some space or choose another drive. Afterwards the runtime uses about 20 GB.", p.drive, gb(still), gb(free)));
             }
@@ -1233,6 +1177,33 @@ impl Setup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The way into the installed macOS's Recovery that the account stage takes, with a stick and an installer
+    /// disk that hold nothing. It leaves the Mac off and changes vm.toml and the boot image: keep both before.
+    #[test]
+    #[ignore = "needs a runtime: RWSM_ROOT"]
+    fn starts_recovery_with_setups_files() {
+        let root = paths::root();
+        let setup = Setup::new(root, Arc::new(Runtime::new(root)));
+        assert_eq!(setup.runtime.pid(), 0, "this Mac runs");
+        let folder = std::env::temp_dir().join(format!("rwsm-test-stick-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("rwsm-offline-setup.sh"), "true\n").unwrap();
+        let mut n = 1u64;
+        let content: Vec<u8> = (0..40 << 20).map(|_| { n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (n >> 56) as u8 }).collect();
+        fs::write(folder.join("content"), &content).unwrap();
+        let installer = folder.with_extension("img");
+        fs::write(&installer, vm::disk::folder_image(&folder, "INSTALLER").unwrap()).unwrap();
+        setup.runtime.change("a test", |t| { t.set_list("", "extra_args", &qemu::payload_args(&folder, setup.vm_dir())); t.set("q35", "installer", installer.to_string_lossy().as_ref()); }).unwrap();
+        assert!(setup.set_boot_menu(true));
+        let there = setup.boot_recovery(true);
+        // The sum of the content above. Recovery has md5, but neither shasum nor openssl.
+        let worked = there && setup.run("test", "( for v in RWSMPAYLOAD INSTALLER; do md5 /Volumes/$v/content; md5 -q /Volumes/$v/content | grep 540987163c0b1b8cf51785f04b97f102 || exit 1; done; echo new > /Volumes/INSTALLER/new && sync && grep new /Volumes/INSTALLER/new && ! echo new > /Volumes/RWSMPAYLOAD/new ) > /tmp/d 2>&1", Some("/tmp/d"), 60, &|_| {}) == Some(true);
+        setup.keep_picture("recovery-test.ppm");
+        setup.quit_engine();
+        let _ = (fs::remove_dir_all(&folder), fs::remove_file(&installer));
+        assert!(there && worked, "in Recovery: {there}, the disks: {worked}");
+    }
 
     #[test]
     fn reads_painted_results() {
@@ -1256,6 +1227,10 @@ mod tests {
         assert_eq!((plan["reuse_installer"].as_bool(), plan["download_bytes"].as_u64(), plan["macos_name"].as_str()), (Some(false), Some(DOWNLOAD), Some("macOS Tahoe")));
         let file = root.join("macOS-Tahoe-26.7.3-25G342-offline-installer.img");
         fs::write(&file, "part").unwrap();
+        // An interrupted download needs only the rest.
+        fs::create_dir_all(vm::installers(&root)).unwrap();
+        fs::write(vm::installers(&root).join("macOS-Tahoe-26.7.3-25G342-offline-installer.img.part"), "part").unwrap();
+        assert_eq!(setup.plan_json("")["disk_needed_bytes"].as_u64(), Some(DOWNLOAD - 4 + DISK_PEAK));
         assert!(setup.choose_installer(&file).unwrap_err().contains("incomplete"));
         assert!(setup.choose_installer(&root.join("other.img")).unwrap_err().contains("isn't a macOS offline installer"));
         assert_eq!(setup.begin(false).unwrap_err(), "Apple's license must be accepted before macOS can be installed.");

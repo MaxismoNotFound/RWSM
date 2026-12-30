@@ -1,6 +1,6 @@
 //! Puts each Mac app window on the Windows desktop as a window of its own. macOS runs hidden:
 //! - which windows there are comes from a script in macOS, over one long SSH connection (`watch`);
-//! - their pixels are cut out of macOS's screen, read from QEMU's VNC server (`capture`);
+//! - their pixels are cut out of macOS's screen, shared by the engine (`capture`);
 //! - what the user does to them goes back as a USB keyboard and tablet (`input`, `actions`). Ctrl is sent
 //!   as Command, so Ctrl+C, V and S work as expected.
 //!
@@ -8,7 +8,7 @@
 mod actions;
 mod capture;
 mod guest;
-mod input;
+pub mod input;
 mod pixels;
 mod place;
 mod watch;
@@ -20,7 +20,6 @@ use input::Event;
 use pixels::Frame;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -177,7 +176,7 @@ struct State {
 /// with the Windows key down) left Control held in macOS: clicks became right clicks.
 #[derive(Default)]
 struct Held {
-    /// QEMU's name of each key, and Windows' code.
+    /// The engine's name of each key, and Windows' code.
     keys: BTreeMap<&'static str, u32>,
     buttons: u8,
     /// Buttons whose press didn't go to macOS, so neither does their release.
@@ -208,7 +207,7 @@ pub struct Streamer {
     root: PathBuf,
     compositor: Arc<Compositor>,
     running: AtomicBool,
-    /// macOS is at its desktop and reports its windows. Shared with the macOS 27 switch.
+    /// macOS is at its desktop and reports its windows.
     watching: Arc<AtomicBool>,
     /// Setup Assistant is open (after an update), known once the reporter has said so.
     setup_known: AtomicBool,
@@ -220,7 +219,8 @@ pub struct Streamer {
     desktop_hidden: AtomicBool,
     /// Mac mode from the window's button: in fullscreen, and over with it.
     full_screen: AtomicBool,
-    vnc_live: AtomicBool,
+    /// macOS's screen comes as it changes, in the engine's memory.
+    live: AtomicBool,
     /// The app window that has Windows' focus (0: none), and since when.
     focused: AtomicU32,
     focused_at: AtomicU64,
@@ -256,7 +256,6 @@ pub struct Streamer {
     shell: Mutex<Option<Shell>>,
     recent: Mutex<()>,
     reporter: Mutex<Option<Child>>,
-    vnc: Mutex<Option<TcpStream>>,
     /// To wake them.
     capture_thread: OnceLock<Thread>,
     input_thread: OnceLock<Thread>,
@@ -281,7 +280,7 @@ impl Streamer {
             root,
             compositor,
             running: Default::default(), watching: Default::default(), setup_known: Default::default(), setup_active: Default::default(),
-            setup_unhandled: Default::default(), desktop_hidden: Default::default(), full_screen: Default::default(), vnc_live: Default::default(),
+            setup_unhandled: Default::default(), desktop_hidden: Default::default(), full_screen: Default::default(), live: Default::default(),
             focused: Default::default(), focused_at: Default::default(), last_input: Default::default(), last_press: Default::default(),
             raised_at: Default::default(), raised_pid: Default::default(), bar_clicked: Default::default(), stack_changed: Default::default(),
             lists: Default::default(), simulators_tuned: Default::default(), updater_ended: Default::default(), login_restart: Default::default(), frames_shown: Default::default(), dump_ms: Default::default(),
@@ -294,7 +293,7 @@ impl Streamer {
             }),
             held: Default::default(), screen: Default::default(), frames: Default::default(), queue: Default::default(), share: Default::default(),
             clipboard: Default::default(), on_clipboard: OnceLock::new(), shell: Default::default(), recent: Default::default(),
-            reporter: Default::default(), vnc: Default::default(), capture_thread: OnceLock::new(), input_thread: OnceLock::new(),
+            reporter: Default::default(), capture_thread: OnceLock::new(), input_thread: OnceLock::new(),
             watch_thread: OnceLock::new(), threads: Default::default(),
         })
     }
@@ -313,7 +312,7 @@ impl Streamer {
         let _ = self.capture_thread.set(start(Streamer::capture_loop, true));
         let _ = self.input_thread.set(start(Streamer::input_loop, true));
         let _ = self.watch_thread.set(start(Streamer::watch_loop, false));
-        start(Streamer::vnc_loop, false);
+        start(Streamer::screen_loop, true);
         start(Streamer::dump_loop, true);
         start(Streamer::bar_loop, false);
         start(Streamer::setup_assistant_loop, false);
@@ -323,7 +322,6 @@ impl Streamer {
     pub fn stop(&self) {
         if !self.running.swap(false, Relaxed) { return; }
         self.kick();
-        if let Some(vnc) = &*lock(&self.vnc) { let _ = vnc.shutdown(std::net::Shutdown::Both); }
         for thread in lock(&self.threads).drain(..) { thread.thread().unpark(); let _ = thread.join(); }
     }
 
@@ -345,7 +343,6 @@ impl Streamer {
     fn wake_capture(&self) { if let Some(t) = self.capture_thread.get() { t.unpark(); } }
 
     pub fn watching(&self) -> bool { self.watching.load(Relaxed) }
-    pub fn watching_flag(&self) -> Arc<AtomicBool> { self.watching.clone() }
     pub fn setup_active(&self) -> bool { self.setup_active.load(Relaxed) }
     /// macOS is at its desktop with no Setup Assistant in the way.
     pub fn desktop_ready(&self) -> bool { self.watching() && self.setup_known.load(Relaxed) && !self.setup_active() }
@@ -364,7 +361,7 @@ impl Streamer {
     pub fn status_json(&self) -> Value {
         json!({
             "watching": self.watching(), "launching": self.launching(), "setup_active": self.setup_active(), "windows": self.window_count(),
-            "frames": self.frames_shown.load(Relaxed), "transport": if self.vnc_live.load(Relaxed) { "vnc" } else { "screendump" },
+            "frames": self.frames_shown.load(Relaxed), "transport": if !self.live.load(Relaxed) { "screendump" } else { "memory" },
         })
     }
 

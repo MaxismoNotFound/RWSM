@@ -4,7 +4,8 @@
 //! Installing it downloads its RWSM-Setup-<version>.exe, checks the size and (when GitHub has one) the
 //! SHA-256, and runs it silently over this installation. The installer replaces the programs only and
 //! refuses while macOS runs; RWSM's window opens again afterwards.
-use crate::win::{self, wide};
+use crate::net::{self, Request, Sha256};
+use crate::win;
 use crate::VERSION;
 use serde_json::{json, Value};
 use std::cmp::Ordering;
@@ -13,11 +14,8 @@ use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Networking::WinHttp::*;
-use windows_sys::Win32::Security::Cryptography::*;
 use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
 const LATEST: &str = "https://api.github.com/repos/MaxismoNotFound/RWSM/releases/latest";
@@ -34,65 +32,34 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
     parts(a).cmp(&parts(b))
 }
 
-struct Internet(*mut std::ffi::c_void);
-impl Drop for Internet { fn drop(&mut self) { unsafe { WinHttpCloseHandle(self.0); } } }
-
-/// Downloads an https address, through redirects to other https ones, with Windows' proxy settings.
+/// Gives the reply's parts to `to`, up to `max_bytes`. Err: what the window shows.
 fn download(url: &str, to: &mut dyn Write, max_bytes: u64) -> Result<(), String> {
-    let unreachable = "RWSM couldn't reach GitHub. Check the internet connection.";
-    let (host, path) = url.strip_prefix("https://").and_then(|u| u.split_at_checked(u.find('/')?)).ok_or("Bad update address.")?;
-    let open = |handle: *mut std::ffi::c_void| if handle.is_null() { Err(unreachable) } else { Ok(Internet(handle)) };
-    unsafe {
-        let session = open(WinHttpOpen(wide("RWSM-Updater").as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0))?;
-        WinHttpSetTimeouts(session.0, 10_000, 15_000, 30_000, 60_000);
-        let server = open(WinHttpConnect(session.0, wide(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0))?;
-        let request = open(WinHttpOpenRequest(server.0, wide("GET").as_ptr(), wide(path).as_ptr(), null(), null(), null(), WINHTTP_FLAG_SECURE))?;
-        let policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        WinHttpSetOption(request.0, WINHTTP_OPTION_REDIRECT_POLICY, (&raw const policy).cast(), 4);
-        let headers = wide("Accept: application/vnd.github+json, application/octet-stream\r\n");
-        if WinHttpSendRequest(request.0, headers.as_ptr(), u32::MAX, null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(request.0, null_mut()) == 0 {
-            return Err(unreachable.into());
-        }
-        let (mut status, mut size) = (0u32, 4);
-        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, null(), (&raw mut status).cast(), &mut size, null_mut());
-        match status {
-            200 => {}
-            404 => return Err("No RWSM release was found.".into()),
-            _ => return Err(format!("GitHub answered with HTTP {status}.")),
-        }
-        let mut buffer = vec![0u8; 1 << 16];
-        let mut total = 0;
-        loop {
-            let mut got = 0;
-            if WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut got) == 0 { return Err("The download was interrupted.".into()); }
-            if got == 0 { return Ok(()); }
-            total += got as u64;
-            if total > max_bytes { return Err("The update is larger than expected.".into()); }
-            to.write_all(&buffer[..got as usize]).map_err(|e| format!("The update couldn't be saved: {e}"))?;
-        }
-    }
+    let mut total = 0;
+    let ask = Request { url, agent: "RWSM-Updater", headers: "Accept: application/vnd.github+json, application/octet-stream\r\n".into(), ..Default::default() };
+    net::download(&ask, &mut |part| {
+        total += part.len() as u64;
+        if total > max_bytes { return Err("The update is larger than expected.".into()); }
+        to.write_all(part).map_err(|e| format!("The update couldn't be saved: {e}"))
+    }).map(drop).map_err(|e| match e {
+        net::Error::Unreachable(_) => "RWSM couldn't reach GitHub. Check the internet connection.".into(),
+        net::Error::Status(_, 404) => "No RWSM release was found.".into(),
+        net::Error::Status(_, status) => format!("GitHub answered with HTTP {status}."),
+        net::Error::Interrupted(_) => "The download was interrupted.".into(),
+        net::Error::Stopped(why) => why,
+    })
 }
 
 /// The SHA-256 of a file, in lowercase hexadecimal.
 pub fn sha256(file: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(file)?;
     let mut buffer = vec![0; 1 << 20];
-    let mut digest = [0u8; 32];
-    unsafe {
-        let mut hash = null_mut();
-        if BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash, null_mut(), 0, null(), 0, 0) != 0 { return Err(std::io::Error::other("SHA-256 isn't available")); }
-        let read = loop {
-            match file.read(&mut buffer) {
-                Ok(0) => break Ok(()),
-                Ok(n) => { BCryptHashData(hash, buffer.as_ptr(), n as u32, 0); }
-                Err(e) => break Err(e),
-            }
-        };
-        BCryptFinishHash(hash, digest.as_mut_ptr(), 32, 0);
-        BCryptDestroyHash(hash);
-        read?;
+    let mut hash = Sha256::default();
+    loop {
+        match file.read(&mut buffer)? {
+            0 => return Ok(net::hex(&hash.finish())),
+            n => hash.update(&buffer[..n]),
+        }
     }
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]

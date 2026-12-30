@@ -1,7 +1,7 @@
 //! What the service does inside macOS besides showing its windows: opening apps and files, the Windows
 //! drives, icons, and tidying up after setup.
 use super::*;
-use crate::{child, guest::shell_quote, log, service_port, shell, timezone};
+use crate::{child, guest::shell_quote, log, shell, timezone};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -323,12 +323,9 @@ impl Streamer {
         // Whatever stops this, the next start tries again.
         if !crate::ssh::copy_in(&self.root, &self.root.join("src\\rwsm-guest\\agent\\rwsm-shrink.sh"), "Library/Caches/RWSM/rwsm-shrink.sh") { return; }
         let Some((0, out)) = self.exec("taskpolicy -b zsh ~/Library/Caches/RWSM/rwsm-shrink.sh --leftovers-only", 15 * 60) else { return };
-        let images = self.root.join("runtime\\reims-ctl\\installers");
-        // Nothing while a download is going on: it holds this file.
-        let locked = fs::OpenOptions::new().read(true).write(true).open(images.join(".lock")).is_err_and(|e| e.raw_os_error() == Some(32 /* in use */));
-        if locked || service_port::processes().iter().any(|(_, name)| name.eq_ignore_ascii_case("reims-util.exe")) { return; }
         let mut freed = 0;
-        for image in fs::read_dir(images).into_iter().flatten().flatten() {
+        // A download in progress ends in .part and stays.
+        for image in fs::read_dir(crate::vm::installers(&self.root)).into_iter().flatten().flatten() {
             let finished = image.path().extension().is_some_and(|e| ["img", "dmg", "pkg"].iter().any(|x| e.eq_ignore_ascii_case(x)));
             let Ok(info) = image.metadata() else { continue };
             if finished && info.is_file() && fs::remove_file(image.path()).is_ok() { freed += info.len(); }

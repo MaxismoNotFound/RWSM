@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["rwsm-manager", "rwsm-runtime"]
+members = ["rwsm-gpu", "rwsm-kext", "rwsm-manager", "rwsm-runtime", "rwsm-vm"]
 exclude = ["vendor"]
 
 [profile.release]

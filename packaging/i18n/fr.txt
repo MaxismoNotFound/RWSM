@@ -228,3 +228,7 @@ d12|$1 apps
 216|Apps masquées
 217|Afficher de nouveau
 218|Aucune app masquée
+219|Cette version de macOS a un nouveau pilote graphique que RWSM ne peut pas encore utiliser. Les apps Mac fonctionnent donc sans accélération GPU : plus lentement, sans 3D ni WebGL. RWSM reviendra de lui-même au GPU dès qu'une mise à jour le prendra en charge.
+220|Les graphismes compatibles sont activés, car Windows n'a pas de pilote Vulkan pour la carte graphique de ce PC. Installez le pilote graphique le plus récent, puis réactivez l'accélération GPU.
+221|Les graphismes compatibles sont activés, car le pilote graphique du PC a planté. Installez le pilote graphique le plus récent, puis réactivez l'accélération GPU.
+222|Pour connecter des appareils USB à macOS, installez UsbDk (github.com/daynix/UsbDk) sur Windows, puis redémarrez-le.

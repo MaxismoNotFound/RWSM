@@ -1,6 +1,6 @@
 //! What the service does by itself: starts macOS with Windows, pauses it when no Mac app is open, mends a
 //! lost GPU, gives disk space back, and adds apps that macOS got without RWSM.
-use crate::{desktop, every, service, Service};
+use crate::{desktop, every, open_manager, service, Service};
 use std::collections::HashSet;
 use std::fs;
 use std::sync::atomic::Ordering::Relaxed;
@@ -8,6 +8,7 @@ use std::thread::{self, sleep};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rwsm_runtime::graphics::{self, Action, Fault};
 use rwsm_runtime::log::Level;
+use rwsm_runtime::metal::{Done, Fitting};
 use rwsm_runtime::runtime::State;
 use rwsm_runtime::{host, paths, ssh, win};
 
@@ -27,7 +28,6 @@ pub fn start() {
         if s.flag("auto-start") && s.flag("runtime-ready.json") && s.runtime.installed() {
             if let Err(e) = s.runtime.ensure_running() { s.note(Level::Error, "runtime", &format!("macOS didn't start with Windows: {e}")); }
         }
-        s.macos27.resume();
         every(3 * SECOND, || service().usb.tick());
         // Each second, so RWSM goes at once when it has nothing left to do; the rest every fifth. In one
         // thread, so it never goes in the middle of a restart or of compacting.
@@ -122,7 +122,7 @@ fn compact_requested(marker: &str) -> bool { marker.trim_end_matches(['\r', '\n'
 
 /// Times are win::ticks(); 0 is "not now".
 #[derive(Default)]
-struct Upkeep { paused_at: u64, idle_since: u64, trial_since: u64, gpu_checked: u64, memory_checked: u64, leaking: u32, stop_failed: u32, compact_tries: u32 }
+struct Upkeep { paused_at: u64, idle_since: u64, gpu_checked: u64, driver_checked: u64, fitting: Fitting, memory_checked: u64, leaking: u32, stop_failed: u32, compact_tries: u32 }
 
 impl Upkeep {
     fn tick(&mut self, s: &Service) {
@@ -136,20 +136,18 @@ impl Upkeep {
             let _ = s.stop_macos();
             return;
         }
-        if state != State::Running { (self.leaking, self.trial_since, self.idle_since) = (0, 0, 0); return; }
-        if self.mend_gpu(s, now) || self.stop_leak(s, now) { return; }
-        self.try_disk(s, now);
+        if state != State::Running { (self.leaking, self.idle_since) = (0, 0); return; }
+        if self.mend_gpu(s, now) || self.fit_driver(s, now) || self.stop_leak(s, now) { return; }
         self.rest(s, now);
     }
 
     /// The GPU lost its device (AMD's integrated GPUs, some Radeon cards). Every window
     /// stays black and nothing makes the device again, so macOS is restarted once on the GPU; a second
-    /// loss within a day switches to compatible graphics, which macOS 27 doesn't have.
+    /// loss within a day switches to compatible graphics.
     fn mend_gpu(&mut self, s: &Service, now: u64) -> bool {
         if now - self.gpu_checked < 15_000 || s.busy() || s.runtime.graphics() != graphics::GPU { return false; }
         self.gpu_checked = now;
         if s.runtime.gpu_fault() != Some(Fault::DeviceLost) { return false; }
-        let is27 = s.runtime.is_macos27();
         let file = paths::config(&s.root, "gpu-lost");
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64);
         let (losses, new) = graphics::count_loss(&fs::read_to_string(&file).unwrap_or_default(), time, s.runtime.pid());
@@ -160,10 +158,10 @@ impl Upkeep {
         }
         // AMD's integrated GPUs lost it again after every restart in every report.
         let amd_integrated = s.gpu().vendor_id == 0x1002 && s.gpu().vulkan_integrated;
-        let mut action = if amd_integrated && !is27 { Action::UseCompatible } else { graphics::action(Fault::DeviceLost, losses, is27) };
+        let mut action = if amd_integrated { Action::UseCompatible } else { graphics::action(Fault::DeviceLost, losses) };
         if s.stop_macos().is_err() {
             self.stop_failed += 1;
-            if is27 || self.stop_failed < 3 { return true; }   // asked again at the next check
+            if self.stop_failed < 3 { return true; }   // asked again at the next check
             action = Action::UseCompatible;   // macOS hangs: changing the graphics ends it by force, before memory runs out
         }
         let start = || if let Err(e) = s.runtime.ensure_running() { s.note(Level::Error, "runtime", &format!("macOS didn't start again: {e}")); };
@@ -179,8 +177,17 @@ impl Upkeep {
         true
     }
 
-    /// QEMU's own memory grows without end (the GPU library after a loss): macOS is shut down while it still
-    /// can be. Windows ending QEMU when memory ran out damaged the macOS disk.
+    /// A macOS update brought a Metal driver that RWSM's extension doesn't know. RWSM's window says so when the GPU can't be used.
+    fn fit_driver(&mut self, s: &Service, now: u64) -> bool {
+        if now - self.driver_checked < 5_000 || s.busy() || !s.flag("runtime-ready.json") { return false; }
+        self.driver_checked = now;
+        let done = self.fitting.look(&s.runtime, s.streamer.window_count() == 0 && !s.streamer.launching());
+        if done == Done::GaveUp { open_manager(); }
+        done != Done::Nothing
+    }
+
+    /// The engine's own memory grows without end (the GPU library after a loss): macOS is shut down while it still
+    /// can be. Windows ending the engine when memory ran out damaged the macOS disk.
     fn stop_leak(&mut self, s: &Service, now: u64) -> bool {
         if now - self.memory_checked < 15_000 { return false; }
         self.memory_checked = now;
@@ -188,21 +195,9 @@ impl Upkeep {
         self.leaking = if graphics::memory_runaway(used, host::memory().0 >> 20) { self.leaking + 1 } else { 0 };
         if self.leaking < 2 || s.busy() { return false; }
         self.leaking = 0;
-        s.note(Level::Error, "runtime", &format!("runtime: QEMU uses {used} MB of its own memory; macOS shut down before Windows runs out"));
+        s.note(Level::Error, "runtime", &format!("runtime: the engine uses {used} MB of its own memory; macOS shut down before Windows runs out"));
         let _ = s.stop_macos();
         true
-    }
-
-    /// macOS on the faster disk for the first time: kept once macOS is up, given up after 12 minutes (from a
-    /// hard disk it can take 5).
-    fn try_disk(&mut self, s: &Service, now: u64) {
-        if !s.runtime.disk_on_trial() { self.trial_since = 0; return; }
-        if self.trial_since == 0 { self.trial_since = now; }
-        let up = s.streamer.watching();
-        if up || now - self.trial_since > 12 * MINUTE_MS {
-            s.runtime.confirm_disk(up);
-            self.trial_since = 0;
-        }
     }
 
     /// Pauses macOS (no CPU used, apps open at once) after a few minutes without a Mac app.
@@ -228,7 +223,7 @@ impl Upkeep {
 /// Settings > Free up space: gives what macOS has free on its disk back to Windows.
 fn compact(s: &Service, busy: &dyn Fn() -> bool) {
     let opened = s.opened.load(Relaxed);
-    // Zeros take no space only where QEMU is told so; elsewhere they would make the disk its full size.
+    // Zeros take no space only where the engine says so; elsewhere they would make the disk its full size.
     let zeros_free = s.runtime.qmp().execute(r#"{"execute":"query-block"}"#, 5 * SECOND)
         .is_ok_and(|r| r.replace(' ', "").contains(r#""detect_zeroes":"on""#));
     const THERE: &str = "Library/Caches/RWSM/rwsm-shrink.sh";
@@ -247,7 +242,7 @@ fn compact(s: &Service, busy: &dyn Fn() -> bool) {
             Err(e) => s.note(Level::Warn, "runtime", &format!("the disk wasn't compacted: {e}")),
         }
     }
-    let _ = s.runtime.ensure_running();   // which first gives QEMU the option about zeros
+    let _ = s.runtime.ensure_running();
 }
 
 /// Always offered, besides what is in /Applications.
@@ -263,9 +258,12 @@ fn listed(out: &str) -> Vec<(&str, &str)> { out.lines().filter_map(|l| l.strip_p
 /// Desktop. Those the user took off the library stay off.
 fn add_new_apps(s: &Service) {
     if !s.streamer.watching() || s.streamer.setup_active() || s.installer.busy() || !s.flag("runtime-ready.json") { return; }
-    if !s.macos27.checking() { s.macos27.bring_apps_if_due(); }
     let Some((0, out)) = s.streamer.quietly("(setopt null_glob; for a in /Applications/*.app /Applications/*/*.app; do [ -L \"$a\" ] && continue; \
-        i=$(defaults read \"$a/Contents/Info\" CFBundleIdentifier 2>/dev/null) && echo \"APP|$i|$a\"; done) 2>/dev/null; true", 30) else { return };
+        i=$(defaults read \"$a/Contents/Info\" CFBundleIdentifier 2>/dev/null) && echo \"APP|$i|$a\"; done; echo \"MACOS|$(sw_vers -productVersion)\") 2>/dev/null; true", 30) else { return };
+    if let Some(version) = out.lines().find_map(|l| l.strip_prefix("MACOS|")) {   // for Settings, also while macOS is off
+        let file = paths::config(&s.root, "macos-version");
+        if fs::read_to_string(&file).unwrap_or_default() != version { let _ = fs::write(file, version); }
+    }
     let there = listed(&out);
     let apps = s.apps();   // held while the file is read and written: removing an app adds to it
     let file = paths::config(&s.root, "hidden-apps.txt");

@@ -228,3 +228,7 @@ d12|Aplikacje: $1
 216|Ukryte aplikacje
 217|Pokaż ponownie
 218|Brak ukrytych aplikacji
+219|Ta wersja systemu macOS ma nowy sterownik graficzny, którego RWSM jeszcze nie obsługuje, więc aplikacje Mac działają bez akceleracji GPU: wolniej, bez 3D i WebGL. RWSM sam wróci do GPU, gdy aktualizacja doda jego obsługę.
+220|Zgodna grafika jest włączona, ponieważ system Windows nie ma sterownika Vulkan dla grafiki tego komputera. Zainstaluj najnowszy sterownik graficzny, a potem włącz ponownie akcelerację GPU.
+221|Zgodna grafika jest włączona, ponieważ sterownik graficzny komputera uległ awarii. Zainstaluj najnowszy sterownik graficzny, a potem włącz ponownie akcelerację GPU.
+222|Aby podłączać urządzenia USB do macOS, zainstaluj UsbDk (github.com/daynix/UsbDk) w systemie Windows i uruchom go ponownie.

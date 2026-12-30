@@ -24,10 +24,7 @@ const PAGES: [(&str, &str, &str); 8] = [
 const PANE: f64 = 296.0;
 
 // Timer keys.
-const MACOS27: usize = 100;
-const BUILD27: usize = 101;
 const UPDATE: usize = 102;
-const EVERY_MINUTE: usize = 103;
 
 /// What rwsmd last answered, and what's picked but not applied yet.
 #[derive(Default)]
@@ -54,10 +51,6 @@ pub struct State {
     password_message: String,
     password_busy: bool,
     update: Value,
-    macos27: Value,
-    build: Value,
-    asked27: bool,
-    switch_error: String,
 }
 
 // ---------- the pages ----------
@@ -121,11 +114,8 @@ fn general(a: &App, cx: &Vx) -> Option<View> {
 }
 
 fn macos(a: &App, cx: &Vx) -> Vec<Option<View>> {
-    let s = &a.set;
     let (tone, state, _) = library::status(&a.lib);
-    let last = &s.macos27["last"];
-    // "macOS Tahoe 26.7"; macOS 27 has no name in its own files yet, so its number alone.
-    let version = match last.s("version") { "" => "macOS".into(), v if v.starts_with("26.") => format!("macOS Tahoe {v}"), v => format!("macOS {v}") };
+    let version = match a.lib.macos.as_str() { "" => "macOS".into(), v if v.starts_with("26.") => format!("macOS Tahoe {v}"), v => format!("macOS {v}") };
     let (used, ram) = a.lib.memory;
     let memory = if ram <= 0.0 { "—".into() } else if used > 0.0 { format!("{:.1} GB in use of {:.0} GB", used / 1024.0, ram / 1024.0) }
         else { format!("Up to {:.0} GB while Mac apps are open", ram / 1024.0) };
@@ -150,10 +140,6 @@ fn macos(a: &App, cx: &Vx) -> Vec<Option<View>> {
                 else { a.toast(c, "Couldn't schedule that. Try again.", Tone::Bad) }
             })).tooltip(tr("Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open."))])
         }),
-        build_view(a, cx),
-        switch_view(s, cx),
-        apps_view(s, cx),
-        remove_view(s, cx),
         row("Repair macOS", "Installs macOS again. Files in your Windows folders are kept.", vec![button(cx, "Repair", |a, c| a.go(c, Page::Setup)).into()]),
     ])]
 }
@@ -211,7 +197,7 @@ fn performance(s: &State, cx: &Vx) -> Option<View> {
         let accelerated = g.s("mode") == "reims-vgpu";
         let mut under = vec![small(&graphics_note(g)).into()];
         if !g.s("hint").is_empty() && (!accelerated || g.n("gpu_lost") > 0.0) { under.push(small(g.s("hint")).into()); }
-        let side = if accelerated && g.b("macos27") { vec![] } else {
+        let side = {
             vec![button(cx, if accelerated { "Use compatible graphics" } else { "Use GPU acceleration" }, switch_graphics).is_enabled(s.waiting != Some("graphics")).into()]
         };
         ui::row(strong("Graphics").into(), under, side)
@@ -433,19 +419,24 @@ fn apply_display(a: &mut App, cx: &Cx) {
 }
 
 // ---------- graphics ----------
+pub const UNKNOWN_DRIVER: &str = "This version of macOS has a new graphics driver that RWSM can't use yet, so Mac apps run without GPU acceleration: slower, with no 3D or WebGL. RWSM goes back to the GPU by itself when an update supports it.";
 fn graphics_note(g: &Value) -> String {
-    let (lost, on27) = (g.n("gpu_lost"), g.b("macos27"));
+    let lost = g.n("gpu_lost");
     if g.s("mode") == "reims-vgpu" {
         let gpu = if g.s("gpu").is_empty() { String::new() } else { format!(" on {}", g.s("gpu")) };
         let mut note = format!("GPU acceleration{gpu}.");
-        note += if on27 { " macOS 27 needs it." } else { " If Mac windows stay black, compatible graphics draw them without the GPU (slower, no 3D)." };
+        note += " If Mac windows stay black, compatible graphics draw them without the GPU (slower, no 3D).";
         if lost > 0.0 {
             note += " The GPU stopped drawing today and RWSM restarted macOS";
-            note += if on27 || lost > 1.0 { "." } else { "; if it happens again, RWSM switches to compatible graphics." };
+            note += if lost > 1.0 { "." } else { "; if it happens again, RWSM switches to compatible graphics." };
         }
         return note;
     }
     let why = match g["fallback"].s("reason") {
+        // Whole texts, so that they are translated.
+        "unknown-driver" => return UNKNOWN_DRIVER.into(),
+        "no-vulkan" => return "Compatible graphics are on because Windows has no Vulkan driver for this PC's graphics. Install the newest graphics driver, then turn GPU acceleration back on.".into(),
+        "driver-crash" => return "Compatible graphics are on because the PC's graphics driver crashed. Install the newest graphics driver, then turn GPU acceleration back on.".into(),
         "device-lost" => " RWSM switched to them because the GPU stopped drawing twice.",
         "below-floor" => " RWSM switched to them because this GPU lacks Vulkan features RWSM's GPU acceleration needs.",
         _ => "",
@@ -652,200 +643,6 @@ pub fn shut_down(a: &mut App) {
 
 pub fn start_runtime(cx: &Cx) { task(cx, || api::post("/api/vm/start", ""), |a, c, _| library::refresh_runtime(a, c)); }
 
-// ---------- macOS 27 ----------
-// macOS 27 is built from the macOS 26 it was installed over, which stays on the disk.
-
-pub fn start(a: &mut App, cx: &Cx) {
-    fn every_minute(a: &mut App, cx: &Cx) {
-        a.after(cx, EVERY_MINUTE, 60_000, |a, cx| {
-            if a.page == Page::Setup { return; }
-            check_build(a, cx);
-            if can_remove(&a.set.macos27) || !a.set.asked27 { check_27(a, cx); }
-            every_minute(a, cx);
-        });
-    }
-    a.set.asked27 = false;
-    a.after(cx, MACOS27, 3000, check_27);
-    a.after(cx, BUILD27, 4000, check_build);
-    every_minute(a, cx);
-}
-
-fn gb(mb: f64) -> String { format!("{:.0} GB", mb / 1024.0) }
-
-fn removing(s: &Value) -> bool { s.b("busy") && s.s("phase") == "removing" }
-fn can_remove(s: &Value) -> bool {
-    let last = &s["last"];
-    removing(s) || last.b("macos27") && (s.b("busy") || last.b("removed") || last.b("has26"))
-}
-
-/// Whether macOS 26 can be deleted. rwsmd asks macOS once (a dry run) and keeps the answer.
-fn check_27(a: &mut App, cx: &Cx) {
-    if a.page == Page::Setup { return; }
-    task(cx, || api::get("/api/macos27/status"), |a, cx, s| {
-        let Some(s) = s else { return };
-        if s.b("busy") { a.after(cx, MACOS27, 5000, check_27); }
-        else if s["last"].is_null() && !a.set.asked27 && a.lib.runtime == "ready" {
-            a.set.asked27 = true;
-            task(cx, || api::post("/api/macos27/check", ""), |a, c, _| a.after(c, MACOS27, 5000, check_27));
-        }
-        a.set.macos27 = s;
-    });
-}
-
-fn remove_note(s: &Value) -> String {
-    let last = &s["last"];
-    if removing(s) { return "Removing macOS 26… This takes a few minutes.".into(); }
-    let frees = last.n("frees_mb");
-    let mut note = if last.b("removed") {
-        format!("Removed. RWSM gives the {} back to Windows the next time no Mac app is open.", gb(frees))
-    } else {
-        format!("macOS 27 was built from macOS 26, which is still on the disk{}{}",
-                if frees > 0.0 { format!(" and takes {}.", gb(frees)) } else { ".".into() },
-                if last.b("recovery_file") { "" } else { " It stays: this runtime can't start Recovery without it." })
-    };
-    if !last.s("error").is_empty() { note += &format!(" ({})", last.s("error")); }
-    note
-}
-
-fn remove_view(s: &State, cx: &Vx) -> Option<View> {
-    if !can_remove(&s.macos27) { return None; }
-    let last = &s.macos27["last"];
-    let go = button(cx, "Remove macOS 26", remove_26).is_enabled(last.b("recovery_file") && !s.macos27.b("busy")).tooltip(tr("Deletes macOS 26, which macOS 27 was built from. Recovery stays."));
-    row("macOS 26", &remove_note(&s.macos27), if last.b("removed") { vec![] } else { vec![go] })
-}
-
-fn remove_26(a: &mut App, _: &Cx) {
-    a.ask("Remove macOS 26?\n\nFiles you kept in macOS 26 are deleted, and you can't go back to macOS 26 again without reinstalling. macOS 27, its apps and files stay, and so does Recovery.", |_, c| {
-        task(c, || api::post("/api/macos27/remove-26", &json!({ "confirm": true }).to_string()), |a, c, r| {
-            if !r.ok() { a.toast(c, &r.error_or("Couldn't start removing macOS 26."), Tone::Bad); return; }
-            a.toast(c, "Removing macOS 26…", Tone::Ok);
-            a.after(c, MACOS27, 1000, check_27);
-        });
-    });
-}
-
-/// Building macOS 27, on a macOS 26 runtime with GPU graphics: hours, with restarts. The step
-/// reached survives a restart of RWSM or Windows.
-struct BuildRow { shown: bool, action: Option<&'static str>, note: String, again: u32 }
-
-fn build_row(b: &Value, last: &Value, runtime: &str) -> BuildRow {
-    let r = |shown, action, note: String, again| BuildRow { shown, action, note, again };
-    if b.b("busy") && !b.s("job").is_empty() && b.s("job") != "build" { return r(false, None, String::new(), 5000); }
-    if b.b("busy") || b.s("state") == "running" {
-        let detail = if b.s("detail").is_empty() { String::new() } else { format!(" ({})", b.s("detail")) };
-        return r(true, None, format!("Building macOS 27, step {} of {}: {}…{detail} You can close this window; RWSM carries on.",
-                                     b.n("index") + 1.0, b.n("count"), b.s("label")), 15000);
-    }
-    match b.s("state") {
-        "done" => r(last.b("macos27"), None, "macOS 27 is built and starts by itself.".into(), 0),
-        "failed" => {
-            let meanwhile = if !["firstboot", "finish"].contains(&b.s("step")) { "macOS 26 keeps working. " }
-                else if b.b("on26") { "" } else { "Go back to macOS 26 below to keep working meanwhile. " };
-            r(true, Some("Try again"), format!("The build stopped at \"{}\": {} {meanwhile}Try again carries on from this step.", b.s("label"), b.s("error")), 0)
-        }
-        _ => {
-            let on26 = !last.b("macos27") && last.s("version").starts_with("26.");
-            r(on26 && !b.b("on26") && runtime == "ready", Some("Build macOS 27"),
-              "Experimental. Builds macOS 27 next to this macOS 26: about 30 GB download, 100 GB free space, a few hours. macOS 26 stays until you remove it.".into(), 0)
-        }
-    }
-}
-
-fn build_view(a: &App, cx: &Vx) -> Option<View> {
-    if a.set.build.is_null() { return None; }
-    let r = build_row(&a.set.build, &a.set.macos27["last"], &a.lib.runtime);
-    if !r.shown { return None; }
-    let side = r.action.map(|name| button(cx, name, build_27).tooltip(tr("Builds macOS 27 next to this macOS 26. Takes hours; macOS restarts a few times.")));
-    Some(ui::row(strong("macOS 27 · Experimental").into(), vec![
-        small(&r.note).into(), small("Uses Liberator, free for noncommercial use.").into(),
-        ui::link(cx, "Read its license", |_, c| task(c, || api::post("/api/macos27/license", ""), |_, _, _| {})).into(),
-    ], side.into_iter().collect()))
-}
-
-fn check_build(a: &mut App, cx: &Cx) {
-    if a.page == Page::Setup { return; }
-    task(cx, || Some((api::get("/api/macos27/build")?, api::get("/api/macos27/status")?)), |a, cx, r| {
-        let Some((b, s)) = r else { return };
-        let again = build_row(&b, &s["last"], &a.lib.runtime).again;
-        if again > 0 { a.after(cx, BUILD27, again as u64, check_build); }
-        let error = if b.b("busy") { "" } else { b.s("job_error") }.to_string();
-        if !error.is_empty() && error != a.set.switch_error { a.toast(cx, &error, Tone::Bad); }
-        a.set.switch_error = error;
-        (a.set.build, a.set.macos27) = (b, s);
-    });
-}
-
-fn build_27(a: &mut App, _: &Cx) {
-    a.ask("Build macOS 27?\n\nRWSM downloads Apple's macOS 27.2 (27 GB) and Liberator inside macOS 26 and builds macOS 27 next to it. It takes a few hours; macOS restarts a few times and Mac apps are slow meanwhile. macOS 27 needs GPU acceleration.\n\nmacOS 26 and its files stay. If the build stops, macOS 26 keeps working.", |a, _| {
-        a.ask("Do you accept Liberator's license?\n\nLiberator is made by nullmoth and is free for noncommercial use only (PolyForm Noncommercial License 1.0.0). RWSM downloads it from its official release and checks it.", |_, c| {
-            begin_27(c, "/api/macos27/build", json!({ "confirm": true, "license": true }).to_string(), "Building macOS 27…", "Couldn't start building macOS 27.");
-        });
-    });
-}
-
-fn begin_27(cx: &Cx, path: &'static str, body: String, started: &'static str, failed: &'static str) {
-    task(cx, move || api::post(path, &body), move |a, cx, r| {
-        if !r.ok() { a.toast(cx, &r.error_or(failed), Tone::Bad); return; }
-        a.toast(cx, started, Tone::Ok);
-        a.after(cx, BUILD27, 1000, check_build);
-    });
-}
-
-/// macOS 26 and 27 share the disk: Settings changes which one starts, and RWSM checks that it did.
-/// Apps of 26 are copied into 27 once by themselves; the button does it again.
-fn switch_note(b: &Value, last: &Value, switching: bool) -> String {
-    let or = |s: &str, other: &str| if s.is_empty() { other.to_string() } else { s.to_string() };
-    let mut note = if switching { format!("{}… This takes a few minutes.", or(b.s("detail"), "Starting macOS")) }
-        else if b.b("on26") { "This Mac runs macOS 26 again. macOS 27, its apps and files are still on the disk.".into() }
-        else if b.b("can_go_26") { "Faster, and the one to use for Xcode. macOS 27, its apps and files stay, so you can switch again.".into() }
-        else if last.b("has26") { "macOS 26 is on the disk, but this runtime was made before RWSM kept its start-up files, so RWSM can't start it.".into() }
-        else { "macOS 26 was removed from this runtime. Going back needs a new installation of macOS 26.".to_string() };
-    if !b.s("job_error").is_empty() && !b.b("busy") { note += &format!(" ({})", b.s("job_error")); }
-    note
-}
-
-fn apps_note(b: &Value, copying: bool) -> String {
-    let a = &b["apps"];
-    if copying { return format!("Bringing your apps from macOS 26{}…", if b.s("detail").is_empty() { String::new() } else { format!(": {}", b.s("detail")) }); }
-    if a.is_null() { return "RWSM copies the apps you had in macOS 26, with their settings, once macOS 27 has started.".into(); }
-    if !a.s("error").is_empty() { return format!("The apps couldn't be copied: {}", a.s("error")); }
-    let (n, no_room, failed) = (a.n("brought"), a.s("no_room"), a.s("failed"));
-    if n == 0.0 && no_room.is_empty() && failed.is_empty() { return "macOS 27 has all the apps you had in macOS 26.".into(); }
-    let mut note = format!("{} copied into macOS 27. You may have to sign in to them again.", if n == 1.0 { "1 app was".into() } else { format!("{n} apps were") });
-    if !no_room.is_empty() { note += &format!(" Not enough space for: {no_room}."); }
-    if !failed.is_empty() { note += &format!(" Couldn't be copied: {failed}."); }
-    note
-}
-
-fn on_27(b: &Value, last: &Value) -> bool { last.b("macos27") && !b.b("on26") }
-
-fn switch_view(s: &State, cx: &Vx) -> Option<View> {
-    let (b, last) = (&s.build, &s.macos27["last"]);
-    let switching = b.b("busy") && ["to26", "to27"].contains(&b.s("job"));
-    let to26 = if switching { b.s("job") == "to26" } else { !b.b("on26") };
-    let can = b.b("on26") || b.b("can_go_26");
-    if b.is_null() || !(switching || can || on_27(b, last)) { return None; }
-    let go = button(cx, if to26 { "Go back to 26" } else { "Switch to 27" }, move |a, _| switch_macos(a, to26)).is_enabled(!b.b("busy")).into();
-    row(if to26 { "Go back to macOS 26" } else { "Switch to macOS 27" }, &switch_note(b, last, switching), if !switching && can { vec![go] } else { vec![] })
-}
-
-fn apps_view(s: &State, cx: &Vx) -> Option<View> {
-    let (b, last) = (&s.build, &s.macos27["last"]);
-    let copying = b.b("busy") && b.s("job") == "apps";
-    if b.is_null() || !(copying || on_27(b, last) && last.b("has26")) { return None; }
-    let go = button(cx, "Bring apps", |_, c| begin_27(c, "/api/macos27/apps", String::new(), "Bringing your apps from macOS 26…", "Couldn't start copying the apps."))
-        .is_enabled(!b.b("busy")).tooltip(tr("Copies the apps macOS 27 doesn't have yet from macOS 26, with their settings."));
-    row("Apps from macOS 26", &apps_note(b, copying), if copying { vec![] } else { vec![go] })
-}
-
-fn switch_macos(a: &mut App, to26: bool) {
-    a.ask(if to26 { "Go back to macOS 26?\n\nmacOS restarts, so save your work in Mac apps first. Your macOS 26 is as you left it: apps and files you added in macOS 27 stay in macOS 27. Nothing is deleted, and you can switch again here.\n\nIf macOS 26 doesn't start, RWSM goes back to macOS 27 by itself." }
-          else { "Switch to macOS 27?\n\nmacOS restarts, so save your work in Mac apps first. Nothing is deleted, and you can go back here." }, move |_, c| {
-        begin_27(c, "/api/macos27/switch", json!({ "confirm": true, "to": if to26 { "26" } else { "27" } }).to_string(),
-                 if to26 { "Switching to macOS 26…" } else { "Switching to macOS 27…" }, "Couldn't switch macOS.");
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -880,26 +677,12 @@ mod tests {
     }
 
     #[test]
-    fn the_macos_27_rows_follow_the_build() {
-        let on26 = json!({ "version": "26.7" });
-        let idle = build_row(&json!({ "state": "" }), &on26, "ready");
-        assert!(idle.shown && idle.action == Some("Build macOS 27"));
-        assert!(!build_row(&json!({}), &on26, "paused").shown);
-        assert!(!build_row(&json!({}), &Value::Null, "ready").shown);
-        let running = build_row(&json!({ "busy": true, "job": "build", "index": 2, "count": 9, "label": "Downloading" }), &on26, "ready");
-        assert!(running.shown && running.action.is_none() && running.again == 15000 && running.note.contains("step 3 of 9: Downloading…"));
-        assert!(!build_row(&json!({ "busy": true, "job": "to26" }), &on26, "ready").shown);
-        let failed = build_row(&json!({ "state": "failed", "step": "finish", "label": "L", "error": "E" }), &on26, "ready");
-        assert!(failed.action == Some("Try again") && failed.note.contains("Go back to macOS 26 below"));
-        assert_eq!(apps_note(&json!({ "apps": { "brought": 1, "no_room": "X", "failed": "" } }), false),
-                   "1 app was copied into macOS 27. You may have to sign in to them again. Not enough space for: X.");
-        assert!(apps_note(&json!({ "apps": null }), false).starts_with("RWSM copies"));
-        assert!(switch_note(&json!({ "job_error": "E" }), &json!({ "has26": true }), false).ends_with("(E)"));
-    }
-
-    #[test]
     fn graphics_say_why() {
         assert!(graphics_note(&json!({ "mode": "reims-vgpu", "gpu": "G", "gpu_lost": 1 })).ends_with("switches to compatible graphics."));
         assert!(graphics_note(&json!({ "mode": "vmware-svga", "fallback": { "reason": "device-lost" } })).ends_with("twice."));
+        for reason in ["unknown-driver", "no-vulkan", "driver-crash"] {
+            let note = graphics_note(&json!({ "mode": "vmware-svga", "fallback": { "reason": reason } }));
+            assert!(include_str!("../../../packaging/i18n/keys.json").contains(&note), "{note}");
+        }
     }
 }
