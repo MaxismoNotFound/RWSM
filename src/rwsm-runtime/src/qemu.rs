@@ -1,27 +1,26 @@
-//! RWSM's own options for QEMU, given to reims-ctl as one line of extra arguments that it splits like a shell.
-use crate::guest::shell_quote;
+//! RWSM's own options, kept in vm.toml as extra arguments. RWSM up to 0.2.9 started QEMU with them and its runtimes have them, so the engine reads the
+//! same ones; it takes the setup files from them and does the rest by itself.
 use crate::win::{wide, Handle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::STILL_ACTIVE;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Threading::*;
 
 /// A path inside a QEMU option, where a comma would end it.
-fn option_path(path: &Path) -> String { path.to_string_lossy().replace('\\', "/").replace(',', ",,") }
+pub fn option_path(path: &Path) -> String { path.to_string_lossy().replace('\\', "/").replace(',', ",,") }
 
 fn qmp_socket(vm_dir: &Path, name: &str) -> String { format!("unix:{}/{name}", option_path(vm_dir)) }
-fn qmp(vm_dir: &Path, name: &str) -> String { format!(" -qmp {}", shell_quote(&format!("{},server=on,wait=off", qmp_socket(vm_dir, name)))) }
+fn qmp(vm_dir: &Path, name: &str) -> [String; 2] { ["-qmp".into(), format!("{},server=on,wait=off", qmp_socket(vm_dir, name))] }
 
-/// The QMP socket that every set of extra arguments needs: reims-ctl since 2026-12-14 keeps its own in
-/// %TEMP%, and RWSM's status, pause, shutdown, setup pictures and clicks all use this one.
+/// The QMP socket that every set of extra arguments needs: RWSM's status, pause, shutdown, setup pictures
+/// and clicks all use this one.
 const MAIN_SOCKET: &str = "qmp.sock";
 
-/// The runtime's options from the first boot on: frames pushed by QEMU's VNC server (key to pixel ~46 ms
-/// instead of ~580 ms with screendumps), zero writes stored as nothing, so that the image can shrink, and
-/// two more QMP sockets, held open for input and pictures (QEMU serves one client per socket).
-pub fn runtime_args(vm_dir: &Path) -> String {
-    format!("-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M{}{}{}",
-        qmp(vm_dir, "rwsm-in.sock"), qmp(vm_dir, "rwsm-cap.sock"), qmp(vm_dir, MAIN_SOCKET))
+/// The runtime's options from the first boot on.
+pub fn runtime_args(vm_dir: &Path) -> Vec<String> {
+    let mut args = ["-vnc", "127.0.0.1:15,display=gfx", "-set", "drive.disk.detect-zeroes=on", "-set", "drive.disk.l2-cache-size=32M"].map(String::from).to_vec();
+    for socket in ["rwsm-in.sock", "rwsm-cap.sock", MAIN_SOCKET] { args.extend(qmp(vm_dir, socket)); }
+    args
 }
 
 /// vm.toml has all of runtime_args, for this folder.
@@ -29,31 +28,34 @@ pub fn has_runtime_args(toml: &str, vm_dir: &Path) -> bool {
     toml.contains("l2-cache-size=32M") && toml.contains(&qmp_socket(vm_dir, "rwsm-cap.sock")) && has_main_socket(toml, vm_dir)
 }
 
-/// One written by an older version hasn't: reims-ctl made that socket itself then. Without it setup
-/// can't see a runtime that is running.
+/// One written by an older version hasn't. Without it setup can't see a runtime that is running.
 pub fn has_main_socket(toml: &str, vm_dir: &Path) -> bool { toml.contains(&qmp_socket(vm_dir, MAIN_SOCKET)) }
 
 /// The arguments to set before setup starts the VM, unless vm.toml's are right already.
-pub fn setup_args(toml: &str, vm_dir: &Path) -> Option<String> {
+pub fn setup_args(toml: &str, vm_dir: &Path) -> Option<Vec<String>> {
     let account_stage = toml.contains("rwsmpayload") || toml.contains("rwsm-cap.sock");
     let installing = toml.contains("cache.no-flush=on");
     if (account_stage || installing) && has_main_socket(toml, vm_dir) { return None; }
     // Past the install the disk holds macOS: options that flush, never the install's no-flush.
     if account_stage { return Some(runtime_args(vm_dir)); }
-    Some(format!("-set drive.disk.l2-cache-size=32M -set drive.disk.cache.no-flush=on{}", qmp(vm_dir, MAIN_SOCKET)))
+    let mut args = ["-set", "drive.disk.l2-cache-size=32M", "-set", "drive.disk.cache.no-flush=on"].map(String::from).to_vec();
+    args.extend(qmp(vm_dir, MAIN_SOCKET));
+    Some(args)
 }
 
 /// A folder shown to macOS as a read-only USB stick named RWSMPAYLOAD.
-pub fn payload_args(folder: &Path, vm_dir: &Path) -> String {
+pub fn payload_args(folder: &Path, vm_dir: &Path) -> Vec<String> {
     let drive = format!("if=none,id=rwsmpayload,driver=vvfat,dir={},fat-type=16,label=RWSMPAYLOAD,read-only=on", option_path(folder));
-    format!("-drive {} -device usb-storage,bus=xhci.0,drive=rwsmpayload,removable=on{}", shell_quote(&drive), qmp(vm_dir, MAIN_SOCKET))
+    let mut args = vec!["-drive".into(), drive, "-device".into(), "usb-storage,bus=xhci.0,drive=rwsmpayload,removable=on".into()];
+    args.extend(qmp(vm_dir, MAIN_SOCKET));
+    args
 }
 
-/// The macOS 27 build's work disk, which macOS formats as "RWSMWork".
-pub const WORK_DISK_MARK: &str = "id=rwsmwork";
-pub fn work_disk_args(disk: &Path) -> String {
-    let drive = format!("file={},if=none,{WORK_DISK_MARK},format=qcow2,cache=writeback", option_path(disk));
-    format!("-drive {} -device virtio-blk-pci,drive=rwsmwork", shell_quote(&drive))
+/// What a `-drive` of the extra arguments says about its folder or file.
+pub fn drive_option(args: &[&str], id: &str, option: &str) -> Option<PathBuf> {
+    let marked = |a: &&&str| a.split(',').any(|o| o.strip_prefix("id=") == Some(id));
+    let text = args.windows(2).filter(|w| w[0] == "-drive").map(|w| &w[1]).find(marked)?.replace(",,", "\0");
+    text.split(',').find_map(|o| o.strip_prefix(option)?.strip_prefix('=')).map(|v| v.replace('\0', ",").into())
 }
 
 fn file_id(path: &Path) -> Option<(u32, u32, u32)> {
@@ -85,16 +87,16 @@ mod tests {
     #[test]
     fn quotes_paths() {
         assert_eq!(option_path(Path::new("C:\\Users\\Alice, Smith")), "C:/Users/Alice,, Smith");
-        assert!(payload_args(Path::new("C:/Users/Alice Smith/payload"), Path::new("C:/vm")).starts_with("-drive 'if=none,id=rwsmpayload,driver=vvfat,dir=C:/Users/Alice Smith/payload,"));
-        assert!(payload_args(Path::new("C:\\O'Neil"), Path::new("C:/vm")).contains("dir=C:/O'\\''Neil,"));
-        assert!(runtime_args(Path::new("D:\\a,b")).contains("'unix:D:/a,,b/rwsm-in.sock,"));
-        assert_eq!(work_disk_args(Path::new("D:\\RWSM,x\\work.qcow2")),
-            "-drive 'file=D:/RWSM,,x/work.qcow2,if=none,id=rwsmwork,format=qcow2,cache=writeback' -device virtio-blk-pci,drive=rwsmwork");
+        let args = [payload_args(Path::new("C:\\O'Neil, A\\payload"), Path::new("C:/vm"))].concat();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_eq!([("rwsmpayload", "dir"), ("other", "file")].map(|(id, o)| drive_option(&args, id, o)), [Some("C:/O'Neil, A/payload".into()), None]);
+        assert!(payload_args(Path::new("C:\\O'Neil, A\\payload"), Path::new("C:/vm"))[1].starts_with("if=none,id=rwsmpayload,driver=vvfat,dir=C:/O'Neil,, A/payload,"));
+        assert!(runtime_args(Path::new("D:\\a,b")).contains(&"unix:D:/a,,b/rwsm-in.sock,server=on,wait=off".into()));
     }
 
     #[test]
     fn setup_adds_what_vm_toml_lacks() {
-        // vm.toml as reims-ctl writes it. Older versions set the install options without a QMP socket.
+        // Parts of vm.toml. Older versions set the install options without a QMP socket.
         let vm = Path::new("C:\\Users\\Alice Smith\\RWSM\\vms\\rwsm-default");
         let socket = "\"unix:C:/Users/Alice Smith/RWSM/vms/rwsm-default/qmp.sock,server=on,wait=off\"";
         let install = "extra_args = [\n    \"-set\",\n    \"drive.disk.cache.no-flush=on\",\n]\n";
@@ -103,12 +105,12 @@ mod tests {
         assert_eq!(setup_args(&format!("{install}{socket}"), vm), None);
         assert_eq!(setup_args(&format!("{account}{socket}"), vm), None);
         for toml in ["extra_args = []\n", install, socket] {
-            let args = setup_args(toml, vm).unwrap();
+            let args = setup_args(toml, vm).unwrap().join(" ");
             assert!(args.contains("cache.no-flush=on") && has_main_socket(&args, vm));
         }
         // macOS is installed already: the socket is added, but its writes must reach the disk.
         for toml in [account, "id=rwsmpayload", &format!("{account}{install}")] {
-            let args = setup_args(toml, vm).unwrap();
+            let args = setup_args(toml, vm).unwrap().join(" ");
             assert!(has_runtime_args(&args, vm) && !args.contains("no-flush"));
         }
         // A runtime moved to another folder: the old socket path doesn't count.

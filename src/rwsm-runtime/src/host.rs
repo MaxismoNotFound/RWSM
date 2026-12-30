@@ -48,9 +48,8 @@ pub fn probe_whpx(create_vm: bool) -> Whpx {
 
 fn check_whpx(found: &mut Whpx, create_vm: bool) -> Result<(), (WhpxProblem, String)> {
     use WhpxProblem::*;
-    // Loaded here and never linked: on Windows on ARM the system's copy is ARM64 only, and an x64
-    // program that links it doesn't start. ARM64 PCs run macOS on QEMU's TCG instead.
-    if is_arm64() { return Err((Arm64, "Windows on ARM: the runtime is emulated (QEMU TCG), WHPX is not used.".into())); }
+    if is_arm64() { return Err((Arm64, "Windows on ARM: its hypervisor can't run an x86-64 macOS.".into())); }
+    // Loaded here and never linked: without the Windows feature it isn't there.
     let dll = unsafe { LoadLibraryExW(w!("WinHvPlatform.dll"), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
     if dll.is_null() { return Err((Dll, "WinHvPlatform.dll not found. Enable Windows Hypervisor Platform.".into())); }
     let dll = Library(dll);
@@ -96,20 +95,17 @@ fn check_whpx(found: &mut Whpx, create_vm: bool) -> Result<(), (WhpxProblem, Str
     }
 }
 
-/// Windows on an ARM64 CPU, which runs RWSM's x64 programs under emulation.
-pub fn is_arm64() -> bool {
+/// Windows on an ARM64 CPU, which runs RWSM's x64 programs under emulation but can't run its macOS.
+fn is_arm64() -> bool {
     let (mut process, mut native) = (0, 0);
     unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) != 0 && native == IMAGE_FILE_MACHINE_ARM64 }
 }
-
-/// Whether macOS runs on QEMU's TCG and not on WHPX, several times slower: on ARM64 PCs, whose
-/// hypervisor can't run x86-64, and where REIMS_ACCEL=tcg asks for it.
-pub fn runtime_emulated() -> bool { is_arm64() || std::env::var("REIMS_ACCEL").is_ok_and(|v| v.eq_ignore_ascii_case("tcg")) }
 
 /// What to tell the user when Windows can't run a VM; None when it can.
 pub fn whpx_unavailable_message(whpx: &Whpx) -> Option<String> {
     if whpx.hypervisor && whpx.partition { return None; }
     Some(match whpx.problem {
+        Some(WhpxProblem::Arm64) => "This PC has an ARM processor. RWSM needs one from Intel or AMD.".into(),
         Some(WhpxProblem::Dll) => "Windows Hypervisor Platform is turned off. Turn on \"Windows Hypervisor Platform\" and \"Virtual Machine Platform\" \
             in Windows Features (Turn Windows features on or off), then restart Windows.".into(),
         Some(WhpxProblem::Hypervisor) => "Windows Hypervisor Platform is installed, but the Windows hypervisor isn't running. Turn on CPU virtualization in \
@@ -131,7 +127,7 @@ pub struct Gpu {
     pub discrete: bool,
     /// The version of Vulkan, when there is a device that has it.
     pub vulkan: Option<(u32, u32, u32)>,
-    /// Vulkan's device, which reims-vgpu uses, is an integrated GPU.
+    /// Vulkan's device, which the engine uses, is an integrated GPU.
     pub vulkan_integrated: bool,
     pub external_memory: bool,
     pub external_semaphore: bool,
@@ -316,6 +312,7 @@ mod tests {
     #[test]
     fn says_what_to_turn_on() {
         let whpx = |problem| Whpx { problem: Some(problem), detail: "hr=0x1".into(), ..Default::default() };
+        assert!(whpx_unavailable_message(&whpx(WhpxProblem::Arm64)).unwrap().contains("Intel or AMD"));
         assert!(whpx_unavailable_message(&whpx(WhpxProblem::Dll)).unwrap().contains("Windows Features"));
         assert!(whpx_unavailable_message(&whpx(WhpxProblem::Hypervisor)).unwrap().contains("SVM Mode"));
         assert!(whpx_unavailable_message(&whpx(WhpxProblem::Partition)).unwrap().contains("(hr=0x1)"));

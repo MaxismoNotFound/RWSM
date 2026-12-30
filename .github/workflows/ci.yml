@@ -33,7 +33,7 @@ jobs:
       - name: Check required project notices
         shell: pwsh
         run: |
-          foreach ($file in @('LICENSE','NOTICE','SECURITY.md','CONTRIBUTING.md','SUPPORT.md','THIRD_PARTY_NOTICES.md','LICENSES/third-party/QEMU-COPYING.txt','LICENSES/third-party/GPL-2.0.txt','LICENSES/third-party/GPL-3.0.txt','LICENSES/third-party/LGPL-3.0.txt','LICENSES/third-party/Rust-crates-LICENSES.txt')) {
+          foreach ($file in @('LICENSE','NOTICE','SECURITY.md','CONTRIBUTING.md','SUPPORT.md','THIRD_PARTY_NOTICES.md','LICENSES/third-party/Rust-crates-LICENSES.txt')) {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing project notice: $file" }
           }
       # These checks do not boot macOS, emulate hardware or validate real app/device behavior.

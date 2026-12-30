@@ -76,8 +76,8 @@ pub fn last_text_line(output: &str, max_chars: usize) -> String {
         .map(|l| l.chars().take(max_chars).collect()).unwrap_or_default()
 }
 
-/// Before QEMU starts again: its log and macOS' serial output of the run before go to
-/// logs\qemu-previous.log and logs\serial-previous.log. reims-ctl starts both files over at each start,
+/// Before the engine starts again: its log and macOS' serial output of the run before go to
+/// logs\qemu-previous.log and logs\serial-previous.log. Each start begins both files anew,
 /// which erased what a crash had written by the time a report was made.
 pub fn keep_previous_run(root: &Path, vm_dir: &Path) {
     let logs = root.join("logs");
@@ -88,13 +88,6 @@ pub fn keep_previous_run(root: &Path, vm_dir: &Path) {
             let _ = fs::copy(source, logs.join(format!("{name}-previous.log")));
         }
     }
-}
-
-/// A failed reims-ctl command: one line in the main log.
-pub fn command_failure(root: &Path, area: &str, args: &str, code: i32, output: &str) {
-    let why = last_text_line(output, 300);
-    let args: String = args.chars().take(120).collect();
-    event(root, Level::Warn, area, &format!("reims-ctl {args} -> {code}{}{why}", if why.is_empty() { "" } else { ": " }));
 }
 
 #[cfg(test)]

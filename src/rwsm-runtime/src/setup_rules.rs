@@ -1,6 +1,7 @@
 //! What setup decides and says, apart from the VM it drives (setup.rs).
 use crate::graphics::toml_value;
 use crate::guest::shell_quote;
+use crate::vm::{Failure, Problem};
 use crate::{host, ssh};
 
 /// Memory for the VM while macOS installs; an existing VM's own size stays.
@@ -73,47 +74,28 @@ fn blocked_by_windows(out: &str) -> Option<&'static str> {
     None
 }
 
-/// What to tell the user when `reims-ctl create` fails. Mostly a server that the PC can't reach (Apple's catalog,
-/// OpenCore on GitHub).
-pub fn create_failure(out: &str) -> &'static str {
-    let has = |t| out.contains(t);
-    if let Some(blocked) = blocked_by_windows(out) { return blocked; }
-    let unreachable = ["timeout", "connection refused", "Connection refused", "dns error", "failed to lookup address", "certificate"].iter().any(|&t| has(t));
-    if unreachable && has("apple.com") {
-        return "RWSM couldn't reach Apple's download server (swscan.apple.com). Check the internet connection. If this network blocks Apple's servers or needs a proxy, connect through a VPN, or choose \"Use an installer I already have…\". Downloaded parts are kept.";
+/// What to tell the user when the VM couldn't be made.
+pub fn create_failure(failure: &Failure) -> &'static str {
+    if let Some(blocked) = blocked_by_windows(&failure.detail) { return blocked; }
+    match failure.problem {
+        Problem::Apple => "RWSM couldn't reach Apple's download server (swscan.apple.com). Check the internet connection. If this network blocks Apple's servers or needs a proxy, connect through a VPN, or choose \"Use an installer I already have…\". Downloaded parts are kept.",
+        Problem::GitHub => "RWSM couldn't download OpenCore from GitHub (github.com). Check the internet connection, or connect through a VPN if this network blocks GitHub, then try again. The macOS download is kept.",
+        Problem::Full => "The runtime's drive is full. Free some space or choose another storage location, then try again. Downloaded parts are kept.",
+        Problem::Connection => "RWSM lost the connection while downloading. Check the internet connection and try again; the download carries on where it stopped.",
+        Problem::Other => "macOS couldn't be prepared. Save a diagnostic report to check what went wrong, then try again.",
     }
-    if unreachable && (has("github.com") || has("OpenCore")) {
-        return "RWSM couldn't download OpenCore from GitHub (github.com). Check the internet connection, or connect through a VPN if this network blocks GitHub, then try again. The macOS download is kept.";
-    }
-    if has("No space left") || has("not enough space") || has("os error 112") {
-        return "The runtime's drive is full. Free some space or choose another storage location, then try again. Downloaded parts are kept.";
-    }
-    if unreachable {
-        return "RWSM lost the connection while downloading. Check the internet connection and try again; the download carries on where it stopped.";
-    }
-    "macOS couldn't be prepared. Save a diagnostic report to check what went wrong, then try again."
 }
 
-pub const NO_VULKAN: &str = "Unable to find a Vulkan driver";
-
-/// What to tell the user when QEMU exited at start. "It didn't start" left people waiting or retrying
-/// for ever (no Vulkan driver; WHPX refusing the virtual CPU).
+/// What to tell the user when the engine ended at start. "It didn't start" left people waiting or retrying
+/// for ever (Windows refusing the virtual CPU).
 pub fn start_failure(out: &str, otherwise: &str) -> String {
     let has = |t| out.contains(t);
     let text = if let Some(blocked) = blocked_by_windows(out) { blocked }
-    else if has(NO_VULKAN) || has("rt-refused-vulkan") || has("vkCreateInstance failed") {
-        // The runtime is an x64 program there, which loads x64 Vulkan drivers only: Microsoft's pack
-        // brings one over Direct3D 12.
-        if host::is_arm64() {
-            "RWSM's macOS graphics need Vulkan, which this ARM PC doesn't offer to x64 programs yet. Install \"OpenCL, OpenGL, and Vulkan Compatibility Pack\" from the Microsoft Store and the latest graphics driver for this PC, restart Windows and try again."
-        } else {
-            "This PC's graphics driver has no Vulkan support, which RWSM's macOS graphics need. Install the latest driver for your graphics card from Intel, AMD or NVIDIA (not \"Microsoft Basic Display Adapter\"), restart Windows and try again."
-        }
-    } else if has("Failed to bind socket") {   // files in the runtime's folder: AF_UNIX needs NTFS
-        "QEMU couldn't create its control socket in the runtime's folder. Keep RWSM and its runtime on an internal NTFS drive (not exFAT, FAT32 or a network folder), then try again."
-    } else if has("Failed to create a virtual processor") || has("Failed to enable nested virtualization") {
+    else if has("qmp.sock can't be made") {   // files in the runtime's folder: AF_UNIX needs NTFS
+        "RWSM couldn't create its control socket in the runtime's folder. Keep RWSM and its runtime on an internal NTFS drive (not exFAT, FAT32 or a network folder), then try again."
+    } else if has("Windows' hypervisor: ") {
         "Windows refused to create the virtual CPU. Turn on virtualization (Intel VT-x / AMD SVM) in the BIOS, make sure Windows Hypervisor Platform is on and Windows is up to date, then restart and try again."
-    } else if has("not enough memory") || has("Cannot allocate memory") || has("failed to allocate") {
+    } else if has("Windows has no ") {
         "Windows didn't have enough free memory to start macOS. Close other programs or lower the memory in Settings > Resources, then try again."
     } else { otherwise };
     text.to_string() + &nested_note()
@@ -124,7 +106,7 @@ pub fn nested_note() -> String {
     host::virtual_machine().map_or_else(String::new, |vm| format!(" Windows itself is running in a virtual machine ({vm}). RWSM needs to run on a real PC: inside a virtual machine its macOS gets no graphics acceleration and unreliable timers, and setup cannot finish."))
 }
 
-/// The name of a complete offline installer that reims-ctl made.
+/// The name of a complete offline installer that RWSM made.
 pub fn is_installer(name: &str) -> bool {
     name.strip_suffix("-offline-installer.img").is_some_and(|n| n.starts_with("macOS-"))
 }
@@ -144,6 +126,7 @@ fn cksum(text: &[u8]) -> u32 {
 
 /// Shell text that writes an ASCII script to a file in Recovery and checks it before anything runs it. Only
 /// Bash 3.2's own commands: Recovery may have neither base64 nor cksum. Short lines, as it is typed.
+/// A damaged script exits 97: use it inside `( )`, in a line of `setup::typed_line`, which types it again.
 pub fn transfer(script: &str, path: &str) -> String {
     let destination = shell_quote(path);
     let mut command = String::from(r#"rwsm_crc(){
@@ -167,7 +150,7 @@ l=$((l>>8)); done; printf '%u %u' "$((~v&4294967295))" "$n";
         command += &format!("printf %s {} &&\n", shell_quote(&rest[..count]));
         rest = &rest[count..];
     }
-    command + &format!(":\n}} > {destination} &&\nset -- $(rwsm_crc < {destination}) &&\n[ \"$1:$2\" = \"{}:{}\" ] || {{ echo 'Recovery script transfer verification failed; no installer commands were executed.' >&2; false; }}",
+    command + &format!(":\n}} > {destination} &&\nset -- $(rwsm_crc < {destination}) &&\n[ \"$1:$2\" = \"{}:{}\" ] || {{ echo 'Recovery script transfer verification failed; no installer commands were executed.' >&2; exit 97; }}",
         cksum(script.as_bytes()), script.len())
 }
 
@@ -221,12 +204,10 @@ mod tests {
 
     #[test]
     fn explains_failures() {
-        assert!(create_failure("reims-ctl: fetch https://swscan.apple.com/content/catalogs/x.sucatalog.gz: timeout: connect").contains("swscan.apple.com"));
-        assert!(create_failure("reims-ctl: https://github.com/acidanthera/OpenCorePkg/releases/x.zip: timeout: connect (gave up)").contains("GitHub"));
-        assert!(create_failure("write: No space left on device").contains("full"));
-        assert!(create_failure("something else").contains("Save a diagnostic report"));
-        assert!(create_failure("An Application Control policy has blocked this file. (os error 4551)").contains("Smart App Control"));
-        assert!(start_failure(NO_VULKAN, "").contains("Vulkan") && start_failure("Failed to bind socket", "").contains("NTFS") && start_failure("?", "It failed.").starts_with("It failed."));
+        assert!(create_failure(&std::io::Error::from_raw_os_error(112).into()).contains("full"));
+        assert!(create_failure(&"something else".to_string().into()).contains("Save a diagnostic report"));
+        assert!(create_failure(&std::io::Error::from_raw_os_error(4551).into()).contains("Smart App Control"));
+        assert!(start_failure("Windows' hypervisor: making a VM failed (0x80370102)", "").contains("BIOS") && start_failure("C:\\x\\qmp.sock can't be made", "").contains("NTFS") && start_failure("?", "It failed.").starts_with("It failed."));
         let name = "macOS-Tahoe-26.7.3-25G342-offline-installer.img";
         assert!(is_installer(name) && !is_installer(&format!("{name}.part")) && !is_installer("InstallAssistant.img") && !is_installer("-offline-installer.img"));
         assert_eq!(macos_name(name), "macOS Tahoe 26.7.3");

@@ -112,7 +112,7 @@ pub fn vm_toml(root: &Path) -> PathBuf { root.join("runtime\\reims-ctl\\vms\\rws
 
 /// The runtime's SSH forward (127.0.0.1:<port> -> macOS :22): `ssh_port` in vm.toml, 2222 without it.
 /// It used to be 2222 everywhere; another program already there (a dev container, another VM, Docker,
-/// WSL's port proxy) made QEMU fail to start or RWSM talk to the wrong server. RuntimeHost and setup
+/// WSL's port proxy) made the engine fail to start or RWSM talk to the wrong server. RuntimeHost and setup
 /// move it to a free port before starting the runtime.
 pub fn port(root: &Path) -> u16 { port_in(&std::fs::read_to_string(vm_toml(root)).unwrap_or_default()) }
 

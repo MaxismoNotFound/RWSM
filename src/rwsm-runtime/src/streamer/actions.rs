@@ -48,7 +48,7 @@ impl Streamer {
             for batch in batches(&events) {
                 let wait = cadence.wait(&batch, win::ticks());
                 if wait > 0 { ms(wait); }
-                // QEMU can stand still for a moment (a slow drive, a busy macOS). The rest is never dropped:
+                // The engine can stand still for a moment (a slow drive, a busy macOS). The rest is never dropped:
                 // a lost release left a key held down in macOS.
                 let command = batch.command();
                 let mut result = Ok(String::new());
@@ -58,7 +58,7 @@ impl Streamer {
                     if result.is_ok() || !self.running() { break; }
                 }
                 if let Err(e) = result {
-                    log::event(&self.root, Level::Warn, "input", &format!("QEMU didn't take an input event: {}", e.chars().take(200).collect::<String>()));
+                    log::event(&self.root, Level::Warn, "input", &format!("The engine didn't take an input event: {}", e.chars().take(200).collect::<String>()));
                     continue;
                 }
                 cadence.sent(&batch, win::ticks());
@@ -226,7 +226,7 @@ impl Events for Streamer {
         let Some((w, at)) = self.locate(id, x, y) else { return };
         self.release(false, None, None);
         if self.state().steering() || !self.bring_forward(&w, Some(at)) { return; }
-        // QEMU's tablet has one wheel, and macOS scrolls sideways with Shift: right is the wheel's down.
+        // The engine's tablet has one wheel, and macOS scrolls sideways with Shift: right is the wheel's down.
         let sideways = if up == 0.0 { -sideways } else { 0.0 };
         let (notches, shift) = {
             let held = &mut *lock(&self.held);

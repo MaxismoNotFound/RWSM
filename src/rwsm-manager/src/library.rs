@@ -92,6 +92,8 @@ pub struct State {
     apps: Vec<App>,
     pub runtime: String,
     setup: Option<(bool, String, f64)>,   // running, state, percent
+    pub macos: String,   // its version, empty when it isn't known yet
+    unknown_driver: bool,
     pub memory: (f64, f64),               // in use, of (MB)
     pub storage: Option<Value>,
     busy: HashSet<String>,
@@ -148,7 +150,7 @@ pub fn shelf(a: &Window, cx: &mut Vx) -> View {
         ]).grid_column(4).vertical_alignment(VerticalAlignment::Center),
     ));
     let band = Border::new().background(ThemeBrush::CardBackground).border_brush(ThemeBrush::CardStroke).border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .padding(Thickness::xy(24.0, 18.0)).content(head);
+        .padding(Thickness::xy(24.0, 18.0)).content(if s.unknown_driver { ui::column(12.0, vec![head.into(), ui::notice(InfoBarSeverity::Warning, settings::UNKNOWN_DRIVER)]).into() } else { View::from(head) });
     let mut names = vec![ui::title("Apps").font_size(20.0).into()];
     let count = s.apps.iter().filter(|a| !in_system(s, &a.id) && !hidden(s, &a.id)).count();
     if count > 0 { names.push(ui::soft(&count.to_string()).font_size(14.0).margin(Thickness::new(0.0, 0.0, 0.0, 2.0)).vertical_alignment(VerticalAlignment::Bottom).into()); }
@@ -667,6 +669,8 @@ pub fn refresh_runtime(a: &mut Window, cx: &Cx) {
         if s.runtime_seq != seq { return; }
         let Some((vm, setup, windows)) = r else { s.runtime = "unknown".into(); return };
         s.runtime = vm.s("state").into();
+        s.macos = vm.s("macos").into();
+        s.unknown_driver = vm.s("graphics_fallback") == "unknown-driver";
         s.setup = Some((setup.b("busy"), setup.s("state").into(), setup.n("percent")));
         s.running = windows.as_array().map(|a| a.iter().map(|w| w.s("title").to_string()).collect()).unwrap_or_default();
         s.memory = (vm.n("working_set_mb"), vm.n("ram_mb"));
@@ -698,7 +702,6 @@ pub fn start(a: &mut Window, cx: &Cx) {
     poll_install(a, cx);
     load_icons(a, cx);
     check_storage(cx);
-    settings::start(a, cx);
 }
 
 #[cfg(test)]

@@ -56,7 +56,6 @@ RWSM runs macOS in the background and shows Mac apps as Windows windows. Its ser
 
 * [![Rust][rust-shield]][rust-url]
 * [![WinUI 3][winui-shield]][winui-url]
-* [![QEMU][qemu-shield]][qemu-url]
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -66,9 +65,10 @@ RWSM runs macOS in the background and shows Mac apps as Windows windows. Its ser
 
 To run RWSM:
 
-* Windows 10 (21H2 or newer) or Windows 11. ARM64 PCs run macOS in software emulation, which is several times slower.
-* On x64: virtualization enabled in firmware, and Windows Hypervisor Platform turned on.
-* At least 6 GB of RAM, a GPU with Vulkan, and an internet connection for setup.
+* Windows 10 (21H2 or newer) or Windows 11, on a PC with an Intel or AMD processor. ARM PCs aren't supported.
+* Virtualization enabled in firmware, and Windows Hypervisor Platform turned on.
+* At least 6 GB of RAM, a GPU with Vulkan 1.3 (without one macOS is slower and has no 3D), and an internet connection for setup.
+* Optional: [UsbDk](https://github.com/daynix/UsbDk) on Windows, to connect an iPhone, iPad or Bluetooth adapter to macOS.
 
 To build it, you also need:
 
@@ -94,7 +94,7 @@ To build from source instead:
    ctest --test-dir build/native -C Release --output-on-failure
    ```
 
-The programs are in `build/native/bin/Release`. Running macOS also needs the runtime files (QEMU, `reims-ctl` and firmware), which this build does not produce. [`scripts/build-reims-vgpu.ps1`](scripts/build-reims-vgpu.ps1) builds them from the patched upstream sources.
+The programs are in `build/native/bin/Release`. Running macOS also needs Apple's SMC key, which isn't in this repository: put it in `cache/apple-smc.key` before building. RWSM's extension for macOS is made by `packaging/build-release.ps1`, which needs `rustup target add x86_64-apple-darwin`.
 
 Keep the path of RWSM's folder to 58 characters or fewer; setup stops otherwise.
 
@@ -154,7 +154,7 @@ Get help through the [issue forms](https://github.com/MaxismoNotFound/RWSM/issue
 
 ## Acknowledgments
 
-* [QEMU](https://www.qemu.org), [reims-vgpu](https://github.com/steelbrain/reims-vgpu), OpenCore and EDK2
+* OpenCore and EDK2
 * [windows-reactor](https://crates.io/crates/windows-reactor)
 * [Best-README-Template](https://github.com/othneildrew/Best-README-Template)
 
@@ -176,5 +176,3 @@ RWSM is an independent project, not affiliated with Apple or Microsoft. macOS is
 [rust-url]: https://www.rust-lang.org
 [winui-shield]: https://img.shields.io/badge/WinUI_3-0078D4?style=for-the-badge
 [winui-url]: https://learn.microsoft.com/windows/apps/winui/winui3/
-[qemu-shield]: https://img.shields.io/badge/QEMU-FF6600?style=for-the-badge&logo=qemu&logoColor=white
-[qemu-url]: https://www.qemu.org

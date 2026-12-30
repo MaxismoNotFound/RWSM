@@ -1,6 +1,6 @@
 [package]
 name = "rwsm-runtime"
-version = "0.2.9"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.95"
 publish = false
@@ -8,7 +8,14 @@ license = "Apache-2.0"
 description = "RWSM's service, command line and app launcher, and the code they share with its window"
 
 [dependencies]
+crc32fast = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
+plist = "1"
+ruzstd = "0.9"
 serde_json = "1"
+toml_edit = "0.25"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dependencies.windows-sys]
 version = "0.61"

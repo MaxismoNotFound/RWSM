@@ -1,4 +1,4 @@
-//! Windows' keys, clicks and scrolling as input for macOS, through QEMU's USB keyboard and tablet.
+//! Windows' keys, clicks and scrolling as input for macOS, through the engine's USB keyboard and tablet.
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -17,12 +17,12 @@ pub enum Event {
     Button(Button, bool),
     /// One notch of the wheel, up (true) or down.
     Notch(bool),
-    /// A key by QEMU's name for it.
+    /// A key by the engine's name for it.
     Key(&'static str, bool),
 }
 use Event::*;
 
-/// What goes to QEMU at once: it tells macOS the devices' state once per command, so a press and its
+/// What goes to the engine at once: it tells macOS the devices' state once per command, so a press and its
 /// release in one can come to nothing.
 #[derive(Debug, PartialEq)]
 pub struct Batch { at: Option<(i32, i32)>, pub event: Option<Event> }
@@ -67,10 +67,10 @@ impl Batch {
 pub struct Cadence { keyboard_due: u64, pointer_due: u64, wheel_due: u64 }
 
 impl Cadence {
-    /// macOS asks both devices every 1 ms (RWSM's QEMU): this keeps each change in a report of its own.
+    /// macOS asks both devices every 1 ms (RWSM's the engine): this keeps each change in a report of its own.
     fn interval(event: Event) -> u64 {
         match event {
-            // These take two entries in QEMU's queue.
+            // These take two entries in the engine's queue.
             Key("ctrl_r" | "alt_r" | "meta_l" | "meta_r" | "insert" | "delete" | "home" | "end" | "pgup" | "pgdn"
                 | "left" | "right" | "up" | "down" | "kp_divide", _) => 3,
             Key(..) => 2,
@@ -101,7 +101,7 @@ impl Cadence {
     }
 }
 
-/// QEMU's name for a Windows key.
+/// The engine's name for a Windows key.
 pub fn qcode(vk: u32) -> Option<&'static str> {
     const LETTERS: [&str; 26] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"];
     const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];

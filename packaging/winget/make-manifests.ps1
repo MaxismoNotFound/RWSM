@@ -2,7 +2,7 @@
 # https://github.com/microsoft/winget-pkgs (for example with `wingetcreate submit <folder>`).
 # Run after the release's RWSM-Setup-<version>.exe is uploaded to GitHub:
 #
-#   .\make-manifests.ps1 -Version 0.2.9 -Installer ..\..\dist\RWSM-Setup-0.2.9.exe
+#   .\make-manifests.ps1 -Version 0.3.0 -Installer ..\..\dist\RWSM-Setup-0.3.0.exe
 #
 # The SHA-256 is taken from the local file, which must be the exact file attached to the release.
 param(
@@ -11,7 +11,7 @@ param(
     [string]$OutDir = (Join-Path $PSScriptRoot "manifests")
 )
 $ErrorActionPreference = 'Stop'
-if ($Version -notmatch '^[0-9]+(\.[0-9]+){1,3}$') { throw 'Use a plain version such as 0.2.9' }
+if ($Version -notmatch '^[0-9]+(\.[0-9]+){1,3}$') { throw 'Use a plain version such as 0.3.0' }
 $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Installer).Hash.ToUpperInvariant()
 $id = 'MaxismoNotFound.RWSM'
 $url = "https://github.com/MaxismoNotFound/RWSM/releases/download/v$Version/RWSM-Setup-$Version.exe"

@@ -228,3 +228,7 @@ d12|$1 Apps
 216|Ausgeblendete Apps
 217|Wieder einblenden
 218|Keine ausgeblendeten Apps
+219|Diese macOS-Version hat einen neuen Grafiktreiber, den RWSM noch nicht verwenden kann. Mac-Apps laufen deshalb ohne GPU-Beschleunigung: langsamer, ohne 3D und WebGL. RWSM kehrt von selbst zur GPU zurück, sobald ein Update ihn unterstützt.
+220|Die kompatible Grafik ist aktiv, weil Windows keinen Vulkan-Treiber für die Grafik dieses PCs hat. Installieren Sie den neuesten Grafiktreiber und schalten Sie die GPU-Beschleunigung dann wieder ein.
+221|Die kompatible Grafik ist aktiv, weil der Grafiktreiber des PCs abgestürzt ist. Installieren Sie den neuesten Grafiktreiber und schalten Sie die GPU-Beschleunigung dann wieder ein.
+222|Um USB-Geräte mit macOS zu verbinden, installieren Sie UsbDk (github.com/daynix/UsbDk) unter Windows und starten Sie Windows neu.

@@ -1,5 +1,5 @@
 //! What the service has on the Windows desktop itself: the icon next to the clock, the file dialogs, the
-//! goodbye when Windows shuts down, and nothing of QEMU's own windows.
+//! goodbye when Windows shuts down.
 use crate::{open_manager, service, Service};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -16,7 +16,6 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, HKEY_CURRENT_USER};
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::Threading::*;
-use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -25,7 +24,6 @@ use rwsm_runtime::win::{self, wide, Handle};
 use rwsm_runtime::{child, paths, qemu, service_port, shell};
 
 const TRAY_CLASS: &str = "RWSM.Runtime.Tray";
-const QEMU: &str = "qemu-system-x86_64.exe";
 const SECOND: Duration = Duration::from_secs(1);
 
 pub fn start() {
@@ -34,15 +32,6 @@ pub fn start() {
     thread::spawn(|| {
         unsafe { SetProcessShutdownParameters(0x3FF, 0); }
         message_window("RwsmSessionWatcher", WS_POPUP, on_session, |_| {})
-    });
-    // The moment QEMU shows a window, so that macOS's screen never flashes up; the check now and then is
-    // for one that slipped through.
-    thread::spawn(|| unsafe {
-        SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, null_mut(), Some(on_new_window), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        run_messages();
-    });
-    crate::every(Duration::from_millis(400), || {
-        for (pid, name) in service_port::processes() { if name.eq_ignore_ascii_case(QEMU) { windows_of(pid).into_iter().for_each(park); } }
     });
 }
 
@@ -168,8 +157,6 @@ unsafe extern "system" fn on_session(window: HWND, message: u32, w: WPARAM, l: L
     }
 }
 
-// ---- QEMU's windows
-
 fn windows_of(pid: u32) -> Vec<HWND> {
     unsafe extern "system" fn add(window: HWND, found: LPARAM) -> i32 {
         let (pid, windows) = unsafe { &mut *(found as *mut (u32, Vec<HWND>)) };
@@ -181,34 +168,6 @@ fn windows_of(pid: u32) -> Vec<HWND> {
     let mut found = (pid, Vec::new());
     unsafe { EnumWindows(Some(add), &raw mut found as LPARAM); }
     found.1
-}
-
-/// Off the screen, the taskbar and Alt+Tab, and clicks go through. Not hidden: reims-vgpu would then stop
-/// drawing and macOS's screen would freeze.
-fn park(window: HWND) {
-    unsafe {
-        let mut class = [0; 64];
-        GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
-        if ["IME", "MSCTFIME UI"].contains(&win::from_wide(&class).as_str()) { return; }
-        let mut at = RECT::default();
-        GetWindowRect(window, &mut at);
-        let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
-        if style & WS_EX_TOOLWINDOW != 0 && at.left <= -30000 { return; }
-        SetWindowLongPtrW(window, GWL_EXSTYLE, ((style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & !WS_EX_APPWINDOW) as isize);
-        SetWindowPos(window, HWND_BOTTOM, -32000, -32000, at.right - at.left, at.bottom - at.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-    }
-}
-
-unsafe extern "system" fn on_new_window(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
-    unsafe {
-        if object != OBJID_WINDOW || window.is_null() || GetAncestor(window, GA_ROOT) != window { return; }
-        let mut pid = 0;
-        GetWindowThreadProcessId(window, &mut pid);
-        let Some(process) = Handle::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)) else { return };
-        let (mut name, mut length) = ([0; 1024], 1024);
-        if QueryFullProcessImageNameW(process.0, 0, name.as_mut_ptr(), &mut length) == 0 { return; }
-        if win::from_wide(&name).to_lowercase().ends_with(QEMU) { park(window); }
-    }
 }
 
 // ---- the file dialogs of RWSM's window

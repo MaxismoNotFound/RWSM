@@ -3,7 +3,7 @@
 use super::*;
 use crate::log::{self, Level};
 use crate::password::AutoLogin;
-use crate::{child, host, password, qmp, screens, ssh, storage};
+use crate::{child, password, qmp, screens, ssh, storage};
 use std::io::Write;
 use std::process::Stdio;
 use std::sync::mpsc::RecvTimeoutError;
@@ -67,13 +67,9 @@ impl Streamer {
     /// macOS stays at its login window after its session ends (a logout): it signs in by itself only when it
     /// starts. So it is restarted, at most every 10 minutes.
     fn sign_in_again(&self, age: u64) {
-        // Signing in by itself takes seconds, about 50 s once with a slow disk. An emulated macOS takes
-        // several minutes. macOS 27's first sign-in runs under Liberator's translator: 9 minutes from an
-        // SSD, 27 from a hard disk. Restarted too early it would start over forever.
-        let macos27 = paths::saved(&self.root, "macos27.json")["macos27"] == true;
-        let limit = if macos27 { 1800 } else if host::runtime_emulated() { 600 } else { 120 };
+        // Signing in by itself takes seconds, about 50 s once with a slow disk. Restarted too early it would start over forever.
         let last = self.login_restart.load(Relaxed);
-        if age < limit || last > 0 && since(last) < 600_000 { return; }
+        if age < 120 || last > 0 && since(last) < 600_000 { return; }
         self.login_restart.store(win::ticks(), Relaxed);
         let warn = |text: &str| log::both(&self.root, LOG, Level::Warn, "windows", text);
         // Without its automatic login macOS would come back to this window after every restart.

@@ -19,7 +19,6 @@ use rwsm_runtime::compositor::Compositor;
 use rwsm_runtime::host::{self, Gpu};
 use rwsm_runtime::installer::Installer;
 use rwsm_runtime::log::{self, Level};
-use rwsm_runtime::macos27::Macos27;
 use rwsm_runtime::runtime::Runtime;
 use rwsm_runtime::service_port::{self, SERVICE_PORT};
 use rwsm_runtime::setup::Setup;
@@ -27,7 +26,7 @@ use rwsm_runtime::streamer::Streamer;
 use rwsm_runtime::updater::Updater;
 use rwsm_runtime::usb::Usb;
 use rwsm_runtime::webdav::Share;
-use rwsm_runtime::{child, clipboard, diagnostics, paths, reims, shell, ssh, storage, win};
+use rwsm_runtime::{child, clipboard, diagnostics, paths, shell, ssh, storage, win};
 
 const SHARE_PORT: u16 = 17422;
 
@@ -39,7 +38,6 @@ pub struct Service {
     pub streamer: Arc<Streamer>,
     pub apps: Arc<Mutex<Registry>>,
     pub installer: Arc<Installer>,
-    pub macos27: Arc<Macos27>,
     pub updater: Arc<Updater>,
     pub usb: Usb,
     /// The Windows drives in macOS. None when their port is taken.
@@ -70,11 +68,11 @@ impl Service {
         if on { std::fs::write(file, "on\n").is_ok() } else { std::fs::remove_file(&file).is_ok() || !file.exists() }
     }
 
-    /// Setup, an app being added or macOS 27 being built needs macOS as it is.
-    pub fn busy(&self) -> bool { self.setup.busy() || self.installer.busy() || self.macos27.busy() || paths::setup_running(&self.root) }
+    /// Setup or an app being added needs macOS as it is.
+    pub fn busy(&self) -> bool { self.setup.busy() || self.installer.busy() || paths::setup_running(&self.root) }
 
     /// As a Mac shuts down, over SSH first: the power button alone can wait on an unsaved document's
-    /// question that nobody sees, until QEMU is ended by force while macOS writes its disk.
+    /// question that nobody sees, until the engine is ended by force while macOS writes its disk.
     pub fn ask_macos_to_stop(&self) { if self.streamer.watching() { self.streamer.quick("sudo shutdown -h now", 5); } }
     pub fn stop_macos(&self) -> Result<(), String> {
         self.ask_macos_to_stop();
@@ -150,15 +148,10 @@ fn main() {
         let _ = std::fs::write(place.join("logs\\system.txt"), format!("Written at {} when RWSM started.\n\n{summary}", log::timestamp()));
         log::event(&place, Level::Info, "rwsm", &format!("======== RWSM started ========\n{summary}"));
     });
-    // New installations have their own list of VMs, so that another copy's rwsm-default isn't in the way
-    // or controlled by mistake. Older ones stay on the shared one.
-    if std::env::var_os("REIMS_CTL_CONFIG_DIR").is_none() && reims::has_own_list(&root) {
-        let config = reims::own_config(&root);
-        if let Err(e) = std::fs::create_dir_all(&config) {
-            log::event(&root, Level::Error, "rwsm", &format!("RWSM's folder can't be written to: {}: {e}", config.display()));
-            exit(1);
-        }
-        std::env::set_var("REIMS_CTL_CONFIG_DIR", config);
+    let config = paths::config(&root, "");
+    if let Err(e) = std::fs::create_dir_all(&config) {
+        log::event(&root, Level::Error, "rwsm", &format!("RWSM's folder can't be written to: {}: {e}", config.display()));
+        exit(1);
     }
 
     let runtime = Arc::new(Runtime::new(&root));
@@ -170,7 +163,6 @@ fn main() {
     let s = SERVICE.get_or_init(|| Service {
         setup: Setup::new(&root, runtime.clone()),
         installer: Installer::new(&root, runtime.clone(), streamer.clone(), apps.clone()),
-        macos27: Macos27::new(&root, runtime.clone(), streamer.watching_flag()),
         updater: Updater::new(&root),
         usb: Usb::new(&root),
         storage_notice: storage_notice.unwrap_or_default(),

@@ -1,6 +1,6 @@
-; Build with ISCC /DStageDir="..." /DMyAppVersion="0.2.9" RWSM-Setup.iss
+; Build with ISCC /DStageDir="..." /DMyAppVersion="0.3.0" RWSM-Setup.iss
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.9"
+  #define MyAppVersion "0.3.0"
 #endif
 #ifndef AppIdValue
   #define AppIdValue "{{67913C62-4A19-41E9-840B-8B8E5CC61E2C}"
@@ -26,8 +26,9 @@ PrivilegesRequired=lowest
 ; RWSM installs per user, never elevated: a folder reached through a junction the user made
 ; (RWSM on another drive) must work, so Inno's RedirectionGuard (error 448) stays off.
 RedirectionGuard=no
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+; Not x64compatible: Windows on ARM can't run RWSM's macOS. Setup refuses there before it replaces anything.
+ArchitecturesAllowed=x64os
+ArchitecturesInstallIn64BitMode=x64os
 OutputDir={#SourcePath}..\dist
 OutputBaseFilename={#OutputName}
 SetupIconFile={#SourcePath}..\assets\brand\rwsm.ico
@@ -42,10 +43,19 @@ RestartApplications=no
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Versions before the native window served it from ui\ and kept a browser cache.
+; Versions before the native window served it from ui\ and kept a browser cache. Older ones also controlled
+; the VM with reims-ctl, and those up to 0.2.9 ran it with QEMU.
 [InstallDelete]
+Type: files; Name: "{app}\cache\cargo\bin\reims-ctl.exe"
+Type: files; Name: "{app}\cache\cargo\bin\reims-util.exe"
+Type: dirifempty; Name: "{app}\cache\cargo\bin"
+Type: dirifempty; Name: "{app}\cache\cargo"
 Type: filesandordirs; Name: "{app}\ui"
 Type: filesandordirs; Name: "{app}\cache\webview2"
+Type: filesandordirs; Name: "{app}\runtime\reims-ctl\qemu"
+Type: filesandordirs; Name: "{app}\runtime\reims-ctl\prebuilt"
+Type: filesandordirs; Name: "{app}\src\rwsm-guest\macos27"
+Type: filesandordirs; Name: "{app}\licenses\qemu-patches"
 
 #ifndef UpgradeSmokeTest
 [Tasks]
@@ -198,6 +208,19 @@ begin
   end;
 end;
 
+// RWSM 0.2.9 could build macOS 27, which only runs with the engine that this version no longer has.
+function RunsMacOS27: Boolean;
+var
+  Saved: AnsiString;
+  Text: String;
+begin
+  Result := False;
+  if not LoadStringFromFile(ExpandConstant('{app}\runtime\config\macos27.json'), Saved) then exit;
+  Text := String(Saved);
+  StringChangeEx(Text, ' ', '', True);
+  Result := Pos('"macos27":true', Text) > 0;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   I: Integer;
@@ -208,7 +231,12 @@ begin
     Result := 'The update was not confirmed. Existing files have not been replaced.';
     exit;
   end;
-  if FileInUse(ExpandConstant('{app}\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe')) or
+  if RunsMacOS27 then begin
+    Result := 'This Mac runs macOS 27, which this version of RWSM can''t run. Go back to macOS 26 in RWSM''s Settings > macOS first, or keep the version you have. Nothing has been replaced.';
+    exit;
+  end;
+  if FileInUse(ExpandConstant('{app}\bin\rwsm-vm.exe')) or
+     FileInUse(ExpandConstant('{app}\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe')) or
      FileInUse(ExpandConstant('{app}\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64w.exe')) or
      FileInUse(ExpandConstant('{app}\runtime\reims-ctl\qemu\current\bin\qemu-img.exe')) or
      FileInUse(ExpandConstant('{app}\cache\cargo\bin\reims-ctl.exe')) or
@@ -240,12 +268,8 @@ var
 procedure StopRuntimeForUninstall;
 var
   Code: Integer;
-  Ctl: String;
 begin
-  Ctl := ExpandConstant('{app}\cache\cargo\bin\reims-ctl.exe');
-  if FileExists(Ctl) then
-    Exec(ExpandConstant('{cmd}'), '/c set "XDG_DATA_HOME=' + ExpandConstant('{app}\runtime') + '" && set "XDG_CACHE_HOME=' +
-      ExpandConstant('{app}\cache') + '" && "' + Ctl + '" stop rwsm-default', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{app}\bin\rwsm.exe'), 'vm stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
   CloseInstalledPrograms;
 end;
 

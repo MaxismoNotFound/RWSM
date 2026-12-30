@@ -1,4 +1,4 @@
-//! QEMU's control connection (QMP) over its unix sockets: keys, clicks, pictures of the screen.
+//! The engine's control connection, in QEMU's protocol (QMP), over its unix sockets: keys, clicks, pictures of the screen.
 use crate::{paths, win};
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -13,11 +13,11 @@ use windows_sys::Win32::Networking::WinSock::*;
 const INPUT: Duration = Duration::from_secs(2);
 
 /// A unix stream socket at this path, not inherited by child processes: an ssh that inherited one
-/// would keep QEMU's single-client monitor busy after this program closed it.
+/// would keep the engine's single-client monitor busy after this program closed it.
 fn unix_socket(path: &Path, use_address: unsafe extern "system" fn(SOCKET, *const SOCKADDR, i32) -> i32) -> Option<SOCKET> {
     static WINSOCK: std::sync::Once = std::sync::Once::new();
     WINSOCK.call_once(|| unsafe { WSAStartup(0x202, &mut std::mem::zeroed()); });
-    // The same bytes QEMU got on its command line, which is in Windows' own code page.
+    // The same bytes the engine got on its command line, which is in Windows' own code page.
     let bytes = win::ansi(path);
     let mut address = SOCKADDR_UN { sun_family: AF_UNIX, sun_path: [0; 108] };
     if bytes.len() >= address.sun_path.len() { return None; }
@@ -29,6 +29,20 @@ fn unix_socket(path: &Path, use_address: unsafe extern "system" fn(SOCKET, *cons
         Some(socket)
     }
 }
+
+/// The other end, for RWSM's own engine.
+pub struct Server(SOCKET);
+
+impl Server {
+    pub fn new(path: &Path) -> Option<Server> { let s = Server(unix_socket(path, bind)?); (unsafe { listen(s.0, 4) } == 0).then_some(s) }
+
+    /// The next client. Rust's own listener refuses addresses that aren't the internet's.
+    pub fn accept(&self) -> Option<TcpStream> {
+        let s = unsafe { accept(self.0, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (s != INVALID_SOCKET).then(|| unsafe { TcpStream::from_raw_socket(s as _) })
+    }
+}
+impl Drop for Server { fn drop(&mut self) { unsafe { closesocket(self.0); } } }
 
 struct Conn { socket: TcpStream, unread: Vec<u8> }
 
@@ -56,11 +70,11 @@ impl Conn {
         }
     }
 
-    /// QEMU's reply: Ok when it did it, Err when it refused. None: the connection is gone.
+    /// The engine's reply: Ok when it did it, Err when it refused. None: the connection is gone.
     fn command(&mut self, json: &str, timeout: Duration) -> Option<Result<String, String>> {
         self.socket.set_read_timeout(Some(timeout)).ok()?;
         self.socket.write_all(format!("{json}\n").as_bytes()).ok()?;
-        loop {   // past the events QEMU sends on its own
+        loop {   // past the events the engine sends on its own
             let line = self.line()?;
             if line.contains("\"return\"") { return Some(Ok(line)); }
             if line.contains("\"error\"") { return Some(Err(line)); }
@@ -122,7 +136,7 @@ fn screendump(picture: &Path) -> String {
     format!(r#"{{"execute":"screendump","arguments":{{"filename":"{file}","device":"gfx","head":0,"format":"ppm"}}}}"#)
 }
 
-/// One connection per call. QEMU serves one client at a time on each socket.
+/// One connection per call. The engine serves one client at a time on each socket.
 #[derive(Clone)]
 pub struct Client { socket: PathBuf }
 
@@ -137,7 +151,7 @@ impl Default for Client {
 impl Client {
     pub fn new(socket: impl Into<PathBuf>) -> Client { Client { socket: socket.into() } }
 
-    /// QEMU's reply. Err holds what QEMU refused with, or nothing when it couldn't be reached.
+    /// The engine's reply. Err holds what the engine refused with, or nothing when it couldn't be reached.
     pub fn execute(&self, json: &str, timeout: Duration) -> Result<String, String> {
         Conn::open(&self.socket, timeout).and_then(|mut c| c.command(json, timeout)).unwrap_or_else(|| Err(String::new()))
     }
@@ -239,7 +253,7 @@ impl Session {
 
     pub fn execute(&self, json: &str, timeout: Duration) -> Result<String, String> {
         let mut state = self.state();
-        for _ in 0..2 {   // again on a new connection when QEMU dropped this one
+        for _ in 0..2 {   // again on a new connection when the engine dropped this one
             if state.conn.is_none() {
                 if state.missing_since.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) { break; }
                 state.conn = Conn::open(&self.own, timeout);

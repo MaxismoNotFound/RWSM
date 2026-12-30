@@ -5,13 +5,12 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use rwsm_runtime::apps::{self, App, Registry};
 use rwsm_runtime::compositor::{Compositor, Kind, Rect};
-use rwsm_runtime::{host, paths, qmp, service_port, shell, win};
+use rwsm_runtime::{host, paths, qmp, runtime, shell, win};
 
 const USAGE: &str = "RWSM — Windows Subsystem for macOS (CLI)
 Usage:
@@ -25,7 +24,7 @@ Usage:
   rwsm compositor-verify   Show a test window drawn by the graphics card
 Dev aids:
   rwsm qmp <json>...  qmp-status  qmp-type <text>  qmp-dump <file.bmp>  qmp-reset-hold <key+key> <seconds>
-  rwsm snap-manager <file.bmp>  hide-runtime-windows
+  rwsm snap-manager <file.bmp>
 ";
 
 type Outcome = Result<(), String>;
@@ -53,7 +52,7 @@ fn main() {
         ["qmp-dump", file] => dump(file),
         ["qmp-reset-hold", combo, seconds] => reset_hold(combo, seconds),
         ["snap-manager", file] => snap_manager(file),
-        ["hide-runtime-windows"] => { hide_runtime_windows(); Ok(()) }
+        ["vm", "stop"] => runtime::Runtime::new(paths::root()).shutdown(),   // the uninstaller's
         [] => { print!("{USAGE}"); Ok(()) }
         _ => { print!("{USAGE}"); exit(1) }
     };
@@ -145,7 +144,7 @@ fn run_qmp(commands: &[&str]) -> Outcome {
     for command in commands {
         match qmp::Client::default().execute(command, REPLY) {
             Ok(reply) => println!("{reply}"),
-            Err(e) if e.is_empty() => outcome = Err("QEMU can't be reached".into()),
+            Err(e) if e.is_empty() => outcome = Err("The engine can't be reached".into()),
             Err(e) => outcome = Err(e),
         }
         sleep(Duration::from_millis(60));
@@ -220,27 +219,4 @@ fn snap_manager(file: &str) -> Outcome {
         println!("{w}x{h}");
     }
     Ok(())
-}
-
-/// Moves QEMU's windows off the screen and out of the taskbar. Hiding them stops the guest's display.
-fn hide_runtime_windows() {
-    unsafe extern "system" fn hide(window: HWND, found: LPARAM) -> BOOL {
-        let (pids, hidden) = unsafe { &mut *(found as *mut (Vec<u32>, u32)) };
-        let (mut pid, mut class, mut r) = (0, [0; 64], RECT::default());
-        unsafe {
-            GetWindowThreadProcessId(window, &mut pid);
-            GetClassNameW(window, class.as_mut_ptr(), 64);
-            if !pids.contains(&pid) || ["IME", "MSCTFIME UI"].contains(&win::from_wide(&class).as_str()) { return 1; }
-            let style = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
-            SetWindowLongPtrW(window, GWL_EXSTYLE, ((style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT) & !WS_EX_APPWINDOW) as isize);
-            GetWindowRect(window, &mut r);
-            SetWindowPos(window, HWND_BOTTOM, -32000, -32000, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-        }
-        *hidden += 1;
-        1
-    }
-    let pids: Vec<u32> = service_port::processes().into_iter().filter(|(_, name)| name.eq_ignore_ascii_case("qemu-system-x86_64.exe")).map(|(pid, _)| pid).collect();
-    let mut found = (pids, 0u32);
-    unsafe { EnumWindows(Some(hide), &raw mut found as LPARAM); }
-    println!("Hidden {} runtime window(s) across {} runtime process(es).", found.1, found.0.len());
 }
