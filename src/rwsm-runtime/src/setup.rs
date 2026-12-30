@@ -51,6 +51,15 @@ fn verdict(p: &Picture) -> Option<Verdict> {
 /// Typed before every command, as Terminal may have been opened again. Short: each character is a keystroke.
 const COLOURS: &str = r#"F(){ printf "\033[$1m\033[2J\033[3J\033[H";i=0;while [ $i -lt 40 ];do printf '%130s\n' '';i=$((i+1));done;printf '\033[0m';};G(){ F 42;};R(){ F 41;};"#;
 
+/// The line that runs `command` and paints its result.
+fn typed_line(command: &str, failure_log: Option<&str>) -> String {
+    // Bash parses the whole line before it runs any of it, so RWSM_RAN is only set when enough of it
+    // arrived. The check after it waits in Terminal's input until the command ends, which is why the
+    // command reads /dev/null. 97 is `transfer`'s damaged script: typed again, slower.
+    let failure = failure_log.map_or("R".into(), |log| format!("{{ R; printf '\\033[H'; tail -n 20 '{log}'; }}"));
+    format!("{COLOURS} printf '\\033[0m'; printf '\\033[2J\\033[3J\\033[H'; RWSM_RAN=1 &&\n( {command}\n) </dev/null && G || if [ $? = 97 ];then F 45;else {failure};fi\n[ -n \"$RWSM_RAN\" ] || F 45\n")
+}
+
 /// Finds the disk that setup erased: the exact mount point, and writable. From diskutil's data, as its
 /// labels differ between versions of macOS.
 const FIND_TARGET: &str = r#"V=; for c in '/Volumes/Macintosh HD' /Volumes/MacintoshHD; do I=$(diskutil info -plist "$c" 2>/dev/null) || continue; M=$(printf '%s' "$I" | plutil -extract MountPoint raw -o - - 2>/dev/null); W=$(printf '%s' "$I" | plutil -extract WritableVolume raw -o - - 2>/dev/null); [ "$M" = "$c" ] && [ "$W" = true ] && V=$c; done; [ -n "$V" ]"#;
@@ -361,11 +370,7 @@ impl Setup {
     /// Clears the Terminal, waits until no old colour is on the screen, and types a command that paints
     /// its result. False when it couldn't be typed.
     fn type_command(&self, command: &str, failure_log: Option<&str>) -> bool {
-        // Bash parses the whole line before it runs any of it, so RWSM_RAN is only set when enough of it
-        // arrived. The check after it waits in Terminal's input until the command ends, which is why the
-        // command reads /dev/null.
-        let failure = failure_log.map_or("R".into(), |log| format!("{{ R; printf '\\033[H'; tail -n 20 '{log}'; }}"));
-        let line = format!("{COLOURS} printf '\\033[0m'; printf '\\033[2J\\033[3J\\033[H'; RWSM_RAN=1 &&\n( {command}\n) </dev/null && G || {failure}\n[ -n \"$RWSM_RAN\" ] || F 45\n");
+        let line = typed_line(command, failure_log);
         self.log(&format!("guest$ {command}"));
         let pace = Duration::from_millis(12 * self.pace.load(Relaxed) as u64);
         // The empty line also takes a keystroke lost while Terminal's window comes up.
@@ -1216,6 +1221,23 @@ mod tests {
         assert_eq!(paint([180, 60, 175], 50), Some(Verdict::Garbled));
         assert_eq!(paint([108, 170, 113], 3), None);   // some green text isn't a result
         assert_eq!(paint([250, 250, 250], 60), None);
+    }
+
+    #[test]
+    fn retypes_a_script_that_arrived_damaged() {
+        use std::io::Write;
+        let bash = Path::new("C:\\Program Files\\Git\\bin\\bash.exe");
+        if !bash.exists() { eprintln!("no Git bash: not run"); return; }
+        let painted = |command: &str| {   // fed to Bash's input, like typing
+            let mut shell = std::process::Command::new(bash).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+            shell.stdin.take().unwrap().write_all(typed_line(command, Some("/dev/null")).as_bytes()).unwrap();
+            let out = String::from_utf8_lossy(&shell.wait_with_output().unwrap().stdout).into_owned();
+            [42, 41, 45].into_iter().filter(|c| out.contains(&format!("\x1b[{c}m"))).collect::<Vec<_>>()
+        };
+        assert_eq!(painted("true"), [42]);
+        assert_eq!(painted("false"), [41]);
+        // What it reads back from /dev/null isn't the script, as after a lost keystroke.
+        assert_eq!(painted(&format!("(\n{}\n) > /dev/null 2>&1", transfer("echo x\n", "/dev/null"))), [45]);
     }
 
     #[test]

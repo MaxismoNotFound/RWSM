@@ -126,6 +126,7 @@ fn cksum(text: &[u8]) -> u32 {
 
 /// Shell text that writes an ASCII script to a file in Recovery and checks it before anything runs it. Only
 /// Bash 3.2's own commands: Recovery may have neither base64 nor cksum. Short lines, as it is typed.
+/// A damaged script exits 97: use it inside `( )`, in a line of `setup::typed_line`, which types it again.
 pub fn transfer(script: &str, path: &str) -> String {
     let destination = shell_quote(path);
     let mut command = String::from(r#"rwsm_crc(){
@@ -149,7 +150,7 @@ l=$((l>>8)); done; printf '%u %u' "$((~v&4294967295))" "$n";
         command += &format!("printf %s {} &&\n", shell_quote(&rest[..count]));
         rest = &rest[count..];
     }
-    command + &format!(":\n}} > {destination} &&\nset -- $(rwsm_crc < {destination}) &&\n[ \"$1:$2\" = \"{}:{}\" ] || {{ echo 'Recovery script transfer verification failed; no installer commands were executed.' >&2; false; }}",
+    command + &format!(":\n}} > {destination} &&\nset -- $(rwsm_crc < {destination}) &&\n[ \"$1:$2\" = \"{}:{}\" ] || {{ echo 'Recovery script transfer verification failed; no installer commands were executed.' >&2; exit 97; }}",
         cksum(script.as_bytes()), script.len())
 }
 
