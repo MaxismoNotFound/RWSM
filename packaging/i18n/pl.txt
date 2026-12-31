@@ -111,7 +111,7 @@
 110|Możesz to później zmienić w Ustawieniach.
 111|Pełna zgodność
 112|Zalecane
-113|Wszystkie frameworki i usługi macOS. Uruchamia najszerszą gamę aplikacji. Używa około 5 GB pamięci, gdy otwarte są aplikacje Mac.
+113|Wszystkie frameworki i usługi macOS. Uruchamia najszerszą gamę aplikacji. Używa do 8 GB pamięci, gdy otwarte są aplikacje Mac.
 114|Lekki
 115|Później
 116|Uruchamia się szybciej i zużywa mniej pamięci, dla aplikacji potrzebujących mniej z macOS.

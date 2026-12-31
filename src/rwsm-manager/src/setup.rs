@@ -127,7 +127,7 @@ fn runtime(a: &App, cx: &Vx) -> Vec<View> {
             .content(ui::column(4.0, vec![ui::line(10.0, vec![strong(name).into(), small(tag).vertical_alignment(VerticalAlignment::Center).into()]).into(), soft(about).into()])));
     vec![
         title("Choose a runtime").into(), soft("You can change this later in Settings.").into(),
-        choice("Full compatibility", "Recommended", "Every macOS framework and service. Runs the widest range of apps. Uses about 5 GB of memory while Mac apps are open.", true),
+        choice("Full compatibility", "Recommended", "Every macOS framework and service. Runs the widest range of apps. Uses up to 8 GB of memory while Mac apps are open.", true),
         choice("Lightweight", "Later", "Starts faster and uses less memory, for apps that need less of macOS.", false),
         foot(vec![accent(cx, "Continue", |a, c| show(a, c, Step::Review)).element_ref(&a.focus).into(), button(cx, "Back", |a, c| show(a, c, Step::Welcome)).into()]),
     ]

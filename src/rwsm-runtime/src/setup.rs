@@ -520,9 +520,7 @@ impl Setup {
             Some(_) => self.set("creating", 2.0, "Preparing macOS", "Using the installer already on this PC"),
             None => self.set("downloading", 2.0, "Downloading macOS from Apple", "About 19.7 GB"),
         }
-        let host_mib = host::memory().0 >> 20;
-        // More while it installs, on PCs that have plenty.
-        let memory_mib = if host_mib >= 24 * 1024 { 8192 } else { memory_mib(if host_mib == 0 { 16384 } else { host_mib }, "") };
+        let memory_mib = memory_mib(host::memory().0 >> 20, "");
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         let cpus = if threads >= 16 { 8 } else if threads >= 12 { 6 } else { 4 };
         // The installer that is there: a newer one at Apple must not start another download.
@@ -1086,11 +1084,9 @@ impl Setup {
 
     fn finish(&self) -> Result<(), String> {
         self.set("finishing", 97.0, "Finishing up", "");
-        let host_mib = host::memory().0 >> 20;
         self.runtime.change("macOS is installed", |t| {
             t.remove("q35", "installer");
             t.set("network", "enabled", true);
-            if host_mib >= 24 * 1024 && t.number("", "memory_mib") == Some(8192) { t.set("", "memory_mib", memory_mib(host_mib, "") as i64); }   // the extra memory of create()
         }).map_err(|_| "RWSM couldn't save that macOS is ready. Check free space, then try again.")?;
         fs::write(paths::config(&self.root, "runtime-ready.json"), "{\"runtime\":\"full\",\"vm\":\"rwsm-default\"}\n")
             .map_err(|_| "RWSM couldn't save that macOS is ready. Check free space, then try again.")?;

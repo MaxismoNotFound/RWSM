@@ -1,5 +1,11 @@
 # RWSM performance
 
+## Memory
+
+A new macOS gets 8 GB on PCs with 16 GB or more, 5 GB with 12 GB and 4 GB with less. One that is
+already set up keeps its size. Settings > Performance changes it. Measured with macOS 26.7.5: with 8 GB,
+macOS filled all of it before it swapped, and 15 apps with 12 web pages open didn't make it swap.
+
 ## Xcode and iOS Simulator resources
 
 - Xcode without Simulator: at least 8 GB host RAM, with about 4 GB allocated to macOS.

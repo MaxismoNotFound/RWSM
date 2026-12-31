@@ -162,8 +162,9 @@ fn performance(s: &State, cx: &Vx) -> Option<View> {
     let resources = (!s.resources.is_null()).then(|| {
         let r = &s.resources;
         let (mem, cpus) = (r.n("memory_mib") as i64, r.n("cpus") as i64);
+        let default = rwsm_runtime::setup_rules::memory_mib(r.n("host_mib") as u64, "") as i64;
         let memory: Vec<_> = choices(&[4096, 5120, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 32768, 49152, 65536], 4096, r.n("max_mib") as i64, mem)
-            .into_iter().map(|m| (m.to_string(), memory_label(m))).collect();
+            .into_iter().map(|m| (m.to_string(), memory_label(m, default))).collect();
         let cores: Vec<_> = choices(&[2, 4, 6, 8, 10, 12, 14, 16], 2, r.n("max_cpus") as i64, cpus).into_iter()
             .map(|c| (c.to_string(), format!("{c}{}", if c == 4 { " (default)" } else { "" }))).collect();
         let changed = s.memory != mem.to_string() || s.cpus != cpus.to_string();
@@ -337,9 +338,9 @@ fn choices(usual: &[i64], least: i64, most: i64, now: i64) -> Vec<i64> {
     all
 }
 
-fn memory_label(mib: i64) -> String {
+fn memory_label(mib: i64, default: i64) -> String {
     let gb = if mib % 1024 == 0 { (mib / 1024).to_string() } else { format!("{:.1}", mib as f64 / 1024.0) };
-    format!("{gb} GB{}", if mib == 5120 { " (default)" } else { "" })
+    format!("{gb} GB{}", if mib == default { " (default)" } else { "" })
 }
 
 fn refresh_resources(cx: &Cx) {
@@ -659,7 +660,7 @@ mod tests {
     fn choices_keep_the_current_value() {
         assert_eq!(choices(&[2, 4, 6, 8], 2, 6, 4), [2, 4, 6]);
         assert_eq!(choices(&[2, 4, 6, 8], 2, 4, 7), [2, 4, 7]);
-        assert_eq!((memory_label(5120), memory_label(4608)), ("5 GB (default)".into(), "4.5 GB".into()));
+        assert_eq!((memory_label(8192, 8192), memory_label(5120, 8192), memory_label(4608, 8192)), ("8 GB (default)".into(), "5 GB".into(), "4.5 GB".into()));
         assert_eq!((ratio_of("3440x1440"), ratio_of("1x1")), (Some("21:9"), None));
     }
 

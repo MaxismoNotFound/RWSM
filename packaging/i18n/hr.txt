@@ -111,7 +111,7 @@
 110|To možete kasnije promijeniti u Postavkama.
 111|Puna kompatibilnost
 112|Preporučeno
-113|Svi macOS frameworki i usluge. Pokreće najširi raspon aplikacija. Koristi oko 5 GB memorije dok su Mac aplikacije otvorene.
+113|Svi macOS frameworki i usluge. Pokreće najširi raspon aplikacija. Koristi do 8 GB memorije dok su Mac aplikacije otvorene.
 114|Lagani
 115|Kasnije
 116|Pokreće se brže i koristi manje memorije, za aplikacije kojima treba manje macOS-a.

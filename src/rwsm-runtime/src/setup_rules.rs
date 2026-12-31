@@ -4,10 +4,10 @@ use crate::guest::shell_quote;
 use crate::vm::{Failure, Problem};
 use crate::{host, ssh};
 
-/// Memory for the VM while macOS installs; an existing VM's own size stays.
+/// Memory for a new VM; an existing VM's own size stays. A PC with 16 GB reports a bit less, so the limit is 12.
 pub fn memory_mib(host_mib: u64, vm_toml: &str) -> u64 {
     toml_value(vm_toml, "", "memory_mib").and_then(ssh::leading_number).filter(|n| (1..=1 << 20).contains(n))
-        .unwrap_or(if host_mib <= 10 * 1024 { 4096 } else { 5120 })
+        .unwrap_or(if host_mib <= 10 * 1024 { 4096 } else if host_mib <= 12 * 1024 { 5120 } else { 8192 })
 }
 
 pub fn enough_memory(available: u64, guest_mib: u64) -> bool { available >> 20 >= guest_mib + 256 }
@@ -161,7 +161,8 @@ mod tests {
 
     #[test]
     fn sizes_memory() {
-        assert_eq!((memory_mib(8077, ""), memory_mib(16384, "")), (4096, 5120));
+        // 16077 and 14200: PCs with 16 GB, of which the firmware or the processor's graphics keep a part.
+        assert_eq!([8077, 12288, 14200, 16077, 16384, 32534].map(|mib| memory_mib(mib, "")), [4096, 5120, 8192, 8192, 8192, 8192]);
         assert_eq!((memory_mib(8077, "memory_mib = 5120\n"), memory_mib(16384, "memory_mib=8192 # existing runtime\n")), (5120, 8192));
         assert!(!enough_memory(4096 << 20, 4096) && enough_memory(4352 << 20, 4096));
     }

@@ -111,7 +111,7 @@
 110|Você pode mudar isso depois em Configurações.
 111|Compatibilidade total
 112|Recomendado
-113|Todos os frameworks e serviços do macOS. Executa a maior variedade de apps. Usa cerca de 5 GB de memória enquanto há apps de Mac abertos.
+113|Todos os frameworks e serviços do macOS. Executa a maior variedade de apps. Usa até 8 GB de memória enquanto há apps de Mac abertos.
 114|Leve
 115|Depois
 116|Inicia mais rápido e usa menos memória, para apps que precisam de menos do macOS.

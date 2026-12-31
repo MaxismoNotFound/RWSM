@@ -111,7 +111,7 @@
 110|Bunu daha sonra Ayarlar'dan değiştirebilirsiniz.
 111|Tam uyumluluk
 112|Önerilen
-113|Tüm macOS çerçeveleri ve hizmetleri. En geniş uygulama yelpazesini çalıştırır. Mac uygulamaları açıkken yaklaşık 5 GB bellek kullanır.
+113|Tüm macOS çerçeveleri ve hizmetleri. En geniş uygulama yelpazesini çalıştırır. Mac uygulamaları açıkken en fazla 8 GB bellek kullanır.
 114|Hafif
 115|Daha sonra
 116|Daha hızlı başlar ve daha az bellek kullanır; macOS'in daha azına ihtiyaç duyan uygulamalar için.

@@ -111,7 +111,7 @@
 110|Sie können das später in den Einstellungen ändern.
 111|Volle Kompatibilität
 112|Empfohlen
-113|Alle macOS-Frameworks und -Dienste. Führt die meisten Apps aus. Belegt etwa 5 GB Arbeitsspeicher, solange Mac-Apps geöffnet sind.
+113|Alle macOS-Frameworks und -Dienste. Führt die meisten Apps aus. Belegt bis zu 8 GB Arbeitsspeicher, solange Mac-Apps geöffnet sind.
 114|Leicht
 115|Später
 116|Startet schneller und braucht weniger Arbeitsspeicher, für Apps, die weniger von macOS benötigen.
