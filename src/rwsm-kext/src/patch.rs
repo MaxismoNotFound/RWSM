@@ -100,6 +100,40 @@ pub const fn answers(hash: [u8; 20], slice: u64) -> Version { Version { hash, ed
 /// The edits for the page of a file that starts at `offset`: their place in the page and their bytes.
 pub fn edits(version: &Version, offset: u64) -> impl Iterator<Item = (usize, &[u8])> { version.edits.iter().filter(move |e| e.at & !(PAGE - 1) == offset).map(move |e| ((e.at - offset) as usize, &e.bytes[..(e.len as usize).min(72)])) }
 
+/// Apple's own bytes under each edit, kept when the page is changed.
+pub type Kept = [[u8; 72]; 8];
+
+/// Makes the edits in the page of the file that starts at `offset` and keeps what was there.
+/// # Safety
+/// `page` has to be a whole page that can be written.
+#[allow(dead_code)]
+pub unsafe fn change(version: &Version, offset: u64, page: *mut u8, kept: *mut Kept) {
+    for (n, e) in version.edits.iter().enumerate().filter(|(_, e)| e.at & !(PAGE - 1) == offset) {
+        let (at, old) = (page.add((e.at - offset) as usize), kept.cast::<u8>().add(72 * n));
+        copy(at, old, e.len);
+        copy(e.bytes.as_ptr(), at, e.len);
+    }
+}
+
+/// Puts Apple's bytes back into a copy of the `len` bytes of the file from `offset`, where the copy has the edits. Says whether it did.
+/// # Safety
+/// `block` has to hold `len` bytes, whole pages.
+#[allow(dead_code)]
+pub unsafe fn restore(version: &Version, offset: u64, block: *mut u8, len: u64, kept: *const Kept) -> bool {
+    let mut any = false;
+    for (n, e) in version.edits.iter().enumerate().filter(|(_, e)| e.at >= offset && e.at - offset < len) {
+        let at = block.add((e.at - offset) as usize);
+        if !e.bytes.iter().take(e.len as usize).enumerate().all(|(i, b)| *at.add(i) == *b) { continue; }
+        copy(kept.cast::<u8>().add(72 * n), at, e.len);
+        any = true;
+    }
+    any
+}
+
+/// Without memcpy, which an extension doesn't have.
+#[allow(dead_code)]
+pub unsafe fn copy(from: *const u8, to: *mut u8, len: u64) { core::arch::asm!("rep movsb", inout("rcx") len => _, inout("rsi") from => _, inout("rdi") to => _, options(nostack, preserves_flags)); }
+
 /// Whether this version has something to do there.
 pub fn wanted(version: &Version, offset: u64) -> bool { edits(version, offset).next().is_some() }
 
@@ -117,6 +151,22 @@ mod tests {
         let v = Version { hash: [0; 20], edits: add([NONE; 8], 0, 0x1ffe, b"abcde") };
         assert_eq!([0x1000, 0x2000].map(|page| edits(&v, page).map(|(at, b)| (at, b.to_vec())).collect::<Vec<_>>()), [vec![(0xffe, b"ab".to_vec())], vec![(0, b"cde".to_vec())]]);
         assert!(wanted(&answers([0; 20], 0x4000), 0x4000));
+    }
+
+    #[test]
+    fn a_changed_block_can_be_checked() {
+        // The block at 0x44000 has two edits in its first page.
+        let (v, apple) = (&VERSIONS[0], (0..0x4000).map(|n| (n * 7 % 251) as u8).collect::<Vec<_>>());
+        let (mut block, mut kept) = (apple.clone(), [[0; 72]; 8]);
+        unsafe {
+            assert!(!restore(v, 0x44000, block.as_mut_ptr(), 0x4000, &kept) && block == apple);
+            change(v, 0x44000, block.as_mut_ptr(), &mut kept);
+            assert!(edits(v, 0x44000).all(|(at, b)| &block[at..at + b.len()] == b) && block != apple);
+            block[0x2000] ^= 1;   // damage elsewhere has to stay
+            assert!(restore(v, 0x44000, block.as_mut_ptr(), 0x4000, &kept));
+        }
+        block[0x2000] ^= 1;
+        assert!(block == apple);
     }
 
     #[test]

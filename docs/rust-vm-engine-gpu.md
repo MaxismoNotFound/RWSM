@@ -469,6 +469,13 @@ Sources: the display parts of the driver's machine code, and how it counts a til
 - The kernel's symbols are only in memory with the boot argument `keepsyms=1`, which RWSM's start image has. The extension looks for it first.
 - It is ready 2.06 s after the start, 0.2 s before macOS starts its first program (`launchd`), so no page is in memory before it. After `purge`, which empties the memory of files, the answer was still there; whether these very pages had left it was not checked.
 
+**When macOS's memory is short** it drops pages of the driver and reads them again later. Until 0.3.0 each new program that uses Metal could then end with SIGBUS. Two checks refused the changed pages:
+
+- The driver's file is compressed, and macOS checks such a file in blocks of 16 KB when it reads a part again (`decmpfs_pagein_compressed` in XNU). Pages of the block that are still in memory stay as they are and are checked with the rest, so a changed page made the block fail each time, until it left the memory itself. Keeping only the changed pages in memory would make that permanent.
+- Reading the block also makes the kernel compare the changed page with the signature once more (`cs_validate_page`), which ended the program with SIGKILL.
+
+The extension keeps Apple's bytes from under its changes. When one of these checks refuses pages of this driver, it repeats the check with a copy that has Apple's bytes back in the places of the changes; everything else is checked as it is. For the first check it stands in the list of functions of macOS's file system, before `vnop_verify`; where that list is, it reads from the kernel's own `VNOP_VERIFY`. If that isn't as expected it leaves this part out and says so. Tried with 26.7.5 and 4 GB, with the changed pages in memory and their neighbours dropped with `msync(MS_INVALIDATE)`: on the UHD Graphics 770 8 of 8 programs ended before, 52 of 52 ran after, 44 of them with macOS using swap; on the RTX 4070 SUPER 28 of 28 ran after.
+
 **With it**, on both GPUs, with System Integrity Protection on and no add-on: Dock, icon service and Spotlight run; Finder, Safari, Maps, WebKit's GPU process and all others that were looked at load Apple's own driver, none refuses it; `gate parts`, `windows` and `keys` pass, key to pixel 15.7 and 16.4 ms on the RTX 4070 SUPER, 15.8 ms on the UHD Graphics 770, no key unanswered.
 
 **When it doesn't fit**, it changes nothing and macOS starts: tried with a wrong hash. Icons, Dock and Spotlight then don't work, as without it. The places are fixed numbers for one version of the file. For another version RWSM looks for them itself, see the next paragraphs.

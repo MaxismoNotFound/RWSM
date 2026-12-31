@@ -11,6 +11,7 @@ If a local `HANDOFF.md` exists, read it first: current state, open work and unte
 - Commit only when the work is complete and working. Never commit `HANDOFF*.md`.
 - Changes to setup, runtime, app windows, input, storage, updates or devices need testing with a real macOS before merging ([CONTRIBUTING.md](CONTRIBUTING.md)). A green build does not prove them; say what was not tested.
 - Use the user's own Mac, `Documents\macOS-Runtime`, for tests. Don't install a new macOS or make copies of the Mac for them.
+- The RTX 4070 SUPER is the main GPU to test on (`gpu = "4070"` in the `[trial]` table of `vm.toml`).
 - Never erase a user's runtime (macOS disk) to make a test pass.
 - Borrowed code needs its source, commit and licence in `THIRD_PARTY_NOTICES.md` and `LICENSES/`.
 
