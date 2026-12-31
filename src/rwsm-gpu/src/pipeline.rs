@@ -6,6 +6,7 @@ use crate::{cache, Binding, Dim, Result, Shader, Stage};
 use ash::vk;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// A shader as macOS sent it.
@@ -53,6 +54,16 @@ impl Drop for Parts { fn drop(&mut self) { unsafe { self.main.vulkan.dev.destroy
 pub struct Target { pub kind: u8, pub lines: bool, pub clamp: bool, pub colors: [u16; 8], pub depth: u16, pub stencil: u16, pub samples: u8 }
 
 type Made = Arc<OnceLock<Result<vk::Pipeline>>>;
+/// How many threads make a pipeline or wait for one, for the log.
+pub static MAKING: AtomicU32 = AtomicU32::new(0);
+fn made(m: &Made, make: impl FnOnce() -> Result<vk::Pipeline>) -> Result<vk::Pipeline> {
+    if let Some(p) = m.get() { return p.clone(); }
+    MAKING.fetch_add(1, Relaxed);
+    let p = m.get_or_init(make).clone();
+    MAKING.fetch_sub(1, Relaxed);
+    p
+}
+
 pub struct Render { vulkan: Arc<Vulkan>, folder: Option<PathBuf>, about: Vec<u8>, vertex: Library, fragment: Option<Library>, parts: OnceLock<Result<Parts>>, made: Mutex<HashMap<Target, Made>>, /// The strides are fixed, the slots of its buffers are needed to bind them.
     pub buffers: OnceLock<Vec<u32>> }
 
@@ -76,8 +87,8 @@ impl Render {
     }
 
     pub fn on(&self, t: Target) -> Result<vk::Pipeline> {
-        let made = self.made.lock().unwrap().entry(t).or_default().clone();
-        made.get_or_init(|| self.make(t)).clone()
+        let place = self.made.lock().unwrap().entry(t).or_default().clone();
+        made(&place, || self.make(t))
     }
 
     fn make(&self, t: Target) -> Result<vk::Pipeline> { unsafe {
@@ -158,8 +169,8 @@ impl Compute {
 
     /// `room`: group memory from the program, slot and bytes.
     pub fn on(&self, group: [u32; 3], room: &[(u32, u32)]) -> Result<vk::Pipeline> {
-        let made = self.made.lock().unwrap().entry((group, room.to_vec())).or_default().clone();
-        made.get_or_init(|| unsafe {
+        let place = self.made.lock().unwrap().entry((group, room.to_vec())).or_default().clone();
+        made(&place, || unsafe {
             let (v, parts) = (&self.vulkan, self.parts().as_ref().map_err(|e| e.clone())?);
             // The size of a group, then how many parts each group memory has.
             let mut chosen: Vec<(u32, u32)> = (0..).zip(group).collect();
@@ -172,7 +183,7 @@ impl Compute {
             let special = vk::SpecializationInfo::default().map_entries(&entries).data(&data);
             let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(parts.main.raw).name(c"main").specialization_info(&special);
             v.dev.create_compute_pipelines(v.cache, &[vk::ComputePipelineCreateInfo::default().stage(stage).layout(parts.layout)], None).map(|p| p[0]).map_err(|e| v.wrong("a compute pipeline", e.1))
-        }).clone()
+        })
     }
 }
 impl Drop for Compute { fn drop(&mut self) { for p in self.made.get_mut().unwrap().values() { if let Some(Ok(p)) = p.get() { unsafe { self.vulkan.dev.destroy_pipeline(*p, None); } } } } }

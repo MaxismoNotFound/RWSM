@@ -22,16 +22,52 @@ pub trait Mac {
     fn list(&self, task: u32) -> Vec<(u32, u64)>;
     fn object(&self, task: u32, number: u32) -> Option<Object>;
     fn read(&self, task: u32, at: u64, len: u64) -> Option<Vec<u8>>;
+    /// The same into memory that is there. False: it can't be read.
+    fn copy(&self, task: u32, at: u64, to: &mut [u8]) -> bool { self.read(task, at, to.len() as u64).map(|b| to.copy_from_slice(&b)).is_some() }
+    /// Where it lies in the Mac's memory: addresses and lengths. None: the GPU may not write there.
+    fn parts(&self, task: u32, at: u64, len: u64) -> Option<Vec<(u64, u64)>>;
     /// Whole pages, side by side in this process.
     fn window(&self, task: u32, at: u64, len: u64) -> Option<Window>;
 }
 
+/// Pictures in more parts than this are copied. A window needs several calls of Windows for each part: 2 us at best, but many times that while Windows makes room in memory, and all other commands wait meanwhile. A large picture has over 100,000 parts.
+const PARTS: usize = 64;
+
+/// What the GPU gives back to memory that isn't mapped. `rows`: the bytes that are its own, in order; the Mac may be writing to those beside them.
+struct Late { value: u64, from: Arc<Buffer>, rows: Vec<(u64, u64)>, parts: Vec<(u64, u64)> }
+impl Late {
+    fn give(&self, put: &dyn Fn(u64, &[u8])) {
+        let (bytes, mut parts, mut start) = (self.from.bytes(), self.parts.iter().peekable(), 0);
+        for &(mut at, len) in &self.rows {
+            let end = at + len;
+            while at < end {
+                let Some(&&(place, size)) = parts.peek() else { return };
+                if start + size <= at { start += size; parts.next(); continue; }
+                let n = (start + size).min(end) - at;
+                if let Some(b) = bytes.get(at as usize..(at + n) as usize) { put(place + at - start, b); }
+                at += n;
+            }
+        }
+    }
+}
+type Lates = Arc<Mutex<VecDeque<Arc<Late>>>>;
+
 /// The end of some work on the GPU.
 #[derive(Clone)]
-pub struct Ticket { vulkan: Arc<Vulkan>, value: u64 }
+pub struct Ticket { vulkan: Arc<Vulkan>, value: u64, late: Lates }
 impl Ticket {
-    /// Waits for it. A GPU that is gone finishes nothing more, so that ends the wait too.
-    pub fn wait(&self) {
+    /// Waits for it and puts what the GPU gives back into the Mac's memory. Only one thread may do this.
+    pub fn wait(&self, put: &dyn Fn(u64, &[u8])) {
+        self.done();
+        loop {
+            // It stays in the list until it is there, for work that needs it meanwhile.
+            let Some(l) = self.late.lock().unwrap().front().filter(|l| l.value <= self.value).cloned() else { return };
+            if !self.vulkan.lost.load(Relaxed) { l.give(put); }
+            self.late.lock().unwrap().pop_front();
+        }
+    }
+    /// A GPU that is gone finishes nothing more, so that ends the wait too.
+    fn done(&self) {
         let (one, value) = ([self.vulkan.done], [self.value]);
         while !self.vulkan.lost.load(Relaxed) {
             match unsafe { self.vulkan.dev.wait_semaphores(&vk::SemaphoreWaitInfo::default().semaphores(&one).values(&value), 1_000_000_000) } { Ok(()) => return, Err(vk::Result::TIMEOUT) => {} Err(e) => { self.vulkan.wrong("waiting for the GPU", e); return; } }
@@ -91,13 +127,7 @@ impl Frame {
     /// Room for bytes that the GPU reads: buffer, offset. What needs more than a block gets its own buffer.
     pub fn put(&mut self, bytes: &[u8]) -> Result<(vk::Buffer, u64)> {
         let len = bytes.len() as u64;
-        if len > BLOCK {
-            let b = Arc::new(Buffer::new(&self.vulkan, len, Where::Both)?);
-            b.write(0, bytes);
-            let raw = b.raw;
-            self.hold(&b);
-            return Ok((raw, 0));
-        }
+        if len > BLOCK { return Ok((self.large(len, |to| { to.copy_from_slice(bytes); true })?, 0)); }
         let mut at = self.at.next_multiple_of(256);
         if at + len > BLOCK {
             if self.blocks_used == self.blocks.len() { self.blocks.push(Buffer::new(&self.vulkan, BLOCK, Where::Both)?); }
@@ -107,6 +137,15 @@ impl Frame {
         let b = &self.blocks[self.blocks_used - 1];
         b.write(at, bytes);
         Ok((b.raw, at))
+    }
+
+    /// A buffer in the PC's memory with this content.
+    fn large(&mut self, len: u64, fill: impl FnOnce(&mut [u8]) -> bool) -> Result<vk::Buffer> {
+        let mut b = Buffer::new(&self.vulkan, len, Where::Pc)?;
+        if !fill(b.bytes_mut()) { fail!("{} KB that aren't in the Mac's memory", len >> 10) }
+        let b = Arc::new(b);
+        self.hold(&b);
+        Ok(b.raw)
     }
 
     pub fn set(&mut self, layout: vk::DescriptorSetLayout) -> Result<vk::DescriptorSet> { unsafe {
@@ -136,7 +175,8 @@ enum Job { Render(Arc<pipeline::Render>), Compute(Arc<pipeline::Compute>) }
 pub struct Renderer {
     pub vulkan: Arc<Vulkan>, folder: Option<PathBuf>, kept: HashMap<(u32, u32), Slot>, /** Shared pictures, one for each plane and size in which they are used. */ pictures: HashMap<u32, (Object, Vec<Arc<Pic>>)>, samplers: HashMap<Sampling, Arc<pipeline::Sampler>>, zeros: Arc<Buffer>,
     flying: VecDeque<Frame>, spare: Vec<Frame>, last: u64, turn: u64, open: HashMap<u32, crate::draw::Open>, lists: HashMap<u32, Vec<(u32, u64)>>, jobs: Sender<Job>, said: HashSet<String>, say: Box<dyn Fn(&str) + Send>, gone: Option<Instant>, /// Where the screen's picture goes.
-    screen: Option<(usize, Arc<Buffer>)>,
+    screen: Option<(usize, Arc<Buffer>)>, /// What the GPU gives back and isn't in the Mac's memory yet.
+    late: Lates,
 }
 
 fn zeros(v: &Arc<Vulkan>) -> Result<Arc<Buffer>> { let b = Buffer::new(v, 65536, Where::Both)?; b.write(0, &[0; 65536]); Ok(Arc::new(b)) }
@@ -151,14 +191,14 @@ impl Renderer {
             // They end with the renderer.
             std::thread::Builder::new().name("pipelines".into()).spawn(move || loop { let Ok(job) = ({ take.lock().unwrap().recv() }) else { return }; match job { Job::Render(p) => p.prepare(), Job::Compute(p) => { p.parts(); } } }).map_err(|e| e.to_string())?;
         }
-        Ok(Renderer { zeros: zeros(&vulkan)?, vulkan, folder, kept: HashMap::new(), pictures: HashMap::new(), samplers: HashMap::new(), flying: VecDeque::new(), spare: vec![], last: 0, turn: 0, open: HashMap::new(), lists: HashMap::new(), jobs, said: HashSet::new(), say, gone: None, screen: None })
+        Ok(Renderer { zeros: zeros(&vulkan)?, vulkan, folder, kept: HashMap::new(), pictures: HashMap::new(), samplers: HashMap::new(), flying: VecDeque::new(), spare: vec![], last: 0, turn: 0, open: HashMap::new(), lists: HashMap::new(), jobs, said: HashSet::new(), say, gone: None, screen: None, late: Default::default() })
     }
 
     /// One line in the log, the first time.
     pub fn say(&mut self, text: String) { if self.said.len() < 500 && !self.said.contains(&text) { (self.say)(&text); self.said.insert(text); } }
 
     /// Everything that was given to the GPU so far.
-    pub fn ticket(&self) -> Ticket { Ticket { vulkan: self.vulkan.clone(), value: self.last } }
+    pub fn ticket(&self) -> Ticket { Ticket { vulkan: self.vulkan.clone(), value: self.last, late: self.late.clone() } }
 
     /// Does this work. It is on its way to the GPU when this returns.
     pub fn work(&mut self, mac: &dyn Mac, work: &Work) {
@@ -187,21 +227,21 @@ impl Renderer {
         if self.vulkan.lost.load(Relaxed) && !self.recover() { return; }
         self.turn += 1;
         let frame = match self.frame() { Ok(f) => f, Err(e) => return self.say(e) };
-        let mut g = Go { v: self.vulkan.clone(), r: self, mac, f: frame, task, drawing: false, unsettled: true, query: None, asked: vec![], back: vec![] };
+        let mut g = Go { v: self.vulkan.clone(), r: self, mac, f: frame, task, drawing: false, unsettled: true, query: None, asked: vec![], back: vec![], late: vec![] };
         what(&mut g);
         g.outside();
         // What the GPU wrote is there for the Mac when the ticket says that it's done.
         let see = [vk::MemoryBarrier2::default().src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS).src_access_mask(vk::AccessFlags2::MEMORY_WRITE).dst_stage_mask(vk::PipelineStageFlags2::HOST).dst_access_mask(vk::AccessFlags2::HOST_READ)];
         unsafe { g.v.dev.cmd_pipeline_barrier2(g.f.cmd, &vk::DependencyInfo::default().memory_barriers(&see)); }
-        let f = g.f;
-        if let Err(e) = self.submit(f) { self.say(e); }
+        let (f, late) = (g.f, g.late);
+        match self.submit(f) { Ok(()) => self.late.lock().unwrap().extend(late.into_iter().map(|l| Arc::new(Late { value: self.last, ..l }))), Err(e) => self.say(e) }
     }
 
     fn frame(&mut self) -> Result<Frame> {
         let done = unsafe { self.vulkan.dev.get_semaphore_counter_value(self.vulkan.done) }.map_err(|e| self.vulkan.wrong("the GPU", e))?;
         while self.flying.front().is_some_and(|f| f.value <= done) { self.spare.extend(self.flying.pop_front()); }
         // Never too much ahead of the GPU.
-        if self.flying.len() >= 64 { let f = self.flying.pop_front().unwrap(); Ticket { vulkan: self.vulkan.clone(), value: f.value }.wait(); self.spare.push(f); }
+        if self.flying.len() >= 64 { let f = self.flying.pop_front().unwrap(); Ticket { vulkan: self.vulkan.clone(), value: f.value, late: Default::default() }.done(); self.spare.push(f); }
         for f in &mut self.spare { f.hold.clear(); }
         self.spare.truncate(16);
         let mut f = match self.spare.pop() { Some(f) => f, None => Frame::new(&self.vulkan)? };
@@ -234,7 +274,7 @@ impl Renderer {
             let before = self.kept.iter().filter_map(|(k, s)| match &s.what { Kept::Buffer(b) if b.address <= at => Some((at - b.address, b.len, k)), _ => None }).min();
             self.say(format!("something wrong was done at address {at:#x}{}", before.map_or(String::new(), |(past, len, k)| format!(": {past:#x} from the start of buffer {} of task {}, which has {len:#x} bytes", k.1, k.0))));
         }
-        self.screen = None;
+        (self.screen, self.late) = (None, Default::default());
         (self.flying.clear(), self.spare.clear(), self.kept.clear(), self.pictures.clear(), self.samplers.clear(), self.open.clear(), self.lists.clear());
         let (all, why) = Vulkan::all();
         let Some(v) = all.iter().find(|v| v.name == self.vulkan.name).or(all.first()).cloned() else { self.say(format!("no GPU: {}", why.join("; "))); return false };
@@ -355,6 +395,7 @@ pub struct Go<'a> {
     pub query: Option<(u32, u64)>, pub asked: Vec<(u32, u64)>,
     /// Textures in buffers that were written.
     back: Vec<Arc<Pic>>,
+    late: Vec<Late>,
 }
 
 impl Go<'_> {
@@ -477,8 +518,9 @@ impl Go<'_> {
         let own = self.buffer(self.task, number)?;
         let all = |src_offset| [vk::BufferCopy { src_offset, dst_offset: 0, size: own.len }];
         if back {
-            let Some(w) = self.mac.window(self.task, at.at, at.len).filter(|w| w.writable) else { fail!("a buffer that the GPU may not bring back") };
-            let home = Arc::new(Buffer::on(&self.v, w)?);
+            let Some(parts) = self.mac.parts(self.task, at.at, at.len) else { fail!("a buffer that the GPU may not bring back") };
+            let home = Arc::new(Buffer::new(&self.v, own.len.min(at.len), Where::Pc)?);
+            self.late.push(Late { value: 0, from: home.clone(), rows: vec![(0, home.len)], parts });
             self.f.hold(&home);
             self.settle();
             unsafe { self.v.dev.cmd_copy_buffer(self.f.cmd, own.raw, home.raw, &all(0)); }
@@ -557,16 +599,40 @@ impl Go<'_> {
     /// Brings a texture's content from the Mac's memory to the GPU, or `back`.
     fn bring(&mut self, p: &Arc<Pic>, back: bool) -> Result<()> {
         if !p.plain() { return Ok(()); }
+        let mut late = None;
         let (raw, start, len, layout) = match &p.home {
             Home::None => return Ok(()),
             Home::Buffer { task, buffer, layout } => { let b = self.buffer(*task, *buffer)?; (b.raw, 0, b.len, layout) }
             Home::Mac { task, layout, window, .. } => {
                 let mut w = window.lock().unwrap();
-                if w.is_none() { if let Some(new) = self.mac.window(*task, layout.at, layout.len).filter(|w| w.writable) { *w = Some(Arc::new(Buffer::on(&self.v, new)?)); } }
-                match &*w {
-                    Some(b) => { self.f.hold(b); (b.raw, 0, b.len, layout) }
-                    None if back => fail!("a texture that the GPU may not bring back"),
-                    None => { let Some(bytes) = self.mac.read(*task, layout.at, layout.len) else { fail!("a texture that isn't in the Mac's memory") }; let (raw, at) = self.f.put(&bytes)?; (raw, at, layout.len, layout) }
+                let parts = if w.is_none() { self.mac.parts(*task, layout.at, layout.len) } else { None };
+                if parts.as_ref().is_some_and(|p| p.len() <= PARTS) { if let Some(new) = self.mac.window(*task, layout.at, layout.len).filter(|w| w.writable) { *w = Some(Arc::new(Buffer::on(&self.v, new)?)); } }
+                match (&*w, parts) {
+                    (Some(b), _) => { self.f.hold(b); (b.raw, 0, b.len, layout) }
+                    (None, None) if back => fail!("a texture that the GPU may not bring back"),
+                    (None, parts) => {
+                        // What is still on its way back is newer than the Mac's memory.
+                        let newer = parts.as_ref().and_then(|p| self.late.iter().rev().find(|l| l.parts == *p).map(|l| (l.from.clone(), true)).or_else(|| self.r.late.lock().unwrap().iter().rev().find(|l| l.parts == *p).map(|l| (l.from.clone(), false))));
+                        let raw = match (newer, back) {
+                            (Some((b, own)), _) if own || !back => { self.f.hold(&b); if back { late = Some((b.clone(), parts.unwrap())); } b.raw }
+                            (newer, true) => {
+                                // With what is beside the texture, for others in the same memory.
+                                let mut new = Buffer::new(&self.v, layout.len, Where::Pc)?;
+                                if newer.is_none() && !self.mac.copy(*task, layout.at, new.bytes_mut()) { fail!("a texture that isn't in the Mac's memory") }
+                                let new = Arc::new(new);
+                                self.f.hold(&new);
+                                if let Some((b, _)) = newer {
+                                    self.f.hold(&b);
+                                    self.outside(); self.settle();
+                                    unsafe { self.v.dev.cmd_copy_buffer(self.f.cmd, b.raw, new.raw, &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: layout.len }]); }
+                                }
+                                late = Some((new.clone(), parts.unwrap()));
+                                new.raw
+                            }
+                            _ => { let mac = self.mac; self.f.large(layout.len, |to| mac.copy(*task, layout.at, to))? }
+                        };
+                        (raw, 0, layout.len, layout)
+                    }
                 }
             }
         };
@@ -581,6 +647,16 @@ impl Go<'_> {
                 r.buffer_offset += start;
                 all.push(r);
             }
+        }
+        if let Some((from, parts)) = late {
+            let (f, mut rows) = (&i.format, vec![]);
+            for r in &all {
+                let (line, lines) = (r.buffer_row_length as u64 / f.block[0] as u64 * f.bytes as u64, r.buffer_image_height as u64 / f.block[1] as u64);
+                let (wide, high) = (r.image_extent.width.div_ceil(f.block[0]) as u64 * f.bytes as u64, r.image_extent.height.div_ceil(f.block[1]) as u64);
+                for z in 0..r.image_extent.depth as u64 { rows.extend((0..high).map(|y| (r.buffer_offset + (z * lines + y) * line, wide))); }
+            }
+            rows.sort_unstable();
+            self.late.push(Late { value: 0, from, rows, parts });
         }
         self.outside(); self.settle();
         unsafe { if back { self.v.dev.cmd_copy_image_to_buffer(self.f.cmd, i.raw, GENERAL, raw, &all); } else { self.v.dev.cmd_copy_buffer_to_image(self.f.cmd, raw, i.raw, GENERAL, &all); } }

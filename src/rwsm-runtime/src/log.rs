@@ -77,7 +77,8 @@ pub fn last_text_line(output: &str, max_chars: usize) -> String {
 }
 
 /// Before the engine starts again: its log and macOS' serial output of the run before go to
-/// logs\qemu-previous.log and logs\serial-previous.log. Each start begins both files anew,
+/// logs\qemu-previous.log and logs\serial-previous.log, and those of the four runs before that to
+/// -previous-2 up to -previous-5. Each start begins both files anew,
 /// which erased what a crash had written by the time a report was made.
 pub fn keep_previous_run(root: &Path, vm_dir: &Path) {
     let logs = root.join("logs");
@@ -85,7 +86,9 @@ pub fn keep_previous_run(root: &Path, vm_dir: &Path) {
     for name in ["qemu", "serial"] {
         let source = vm_dir.join("logs").join(format!("{name}.log"));
         if fs::metadata(&source).is_ok_and(|m| m.len() > 0) {
-            let _ = fs::copy(source, logs.join(format!("{name}-previous.log")));
+            let kept = |n: u32| logs.join(if n == 1 { format!("{name}-previous.log") } else { format!("{name}-previous-{n}.log") });
+            for n in (1..5).rev() { let _ = fs::rename(kept(n), kept(n + 1)); }
+            let _ = fs::copy(source, kept(1));
         }
     }
 }
@@ -124,6 +127,8 @@ mod tests {
         keep_previous_run(root, &root.join("vm"));
         assert_eq!(get("qemu-previous.log"), "crash");
         assert!(!root.join("logs\\serial-previous.log").exists());
+        for n in 1..=6 { fs::write(root.join("vm\\logs\\qemu.log"), n.to_string()).unwrap(); keep_previous_run(root, &root.join("vm")); }
+        assert_eq!(["qemu-previous.log", "qemu-previous-2.log", "qemu-previous-5.log", "qemu-previous-6.log"].map(get), ["6", "5", "2", ""]);
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -8,6 +8,7 @@
 //!   gate usb      a USB stick that comes, goes while macOS is still busy with it and survives a restart, with RWSM's own engine
 //!   gate windows  Calculator as a Windows window over the shared screen: keys to pictures, a pause
 //!   gate keys     a key in TextEdit to its pixels on the shared screen, as baseline.rs measures it with QEMU
+//!   gate wallpaper <n>     changes macOS's wallpaper n times (50) while apps are open and looks for anything that stands still for over 1 s
 //!   gate pause <seconds>   a long pause: macOS, its clock and its network afterwards
 //!   gate setup    installs macOS, or carries on with an installation that was interrupted
 use rwsm_runtime::graphics::{COMPATIBLE, GPU};
@@ -230,6 +231,99 @@ fn keys(vm: &Runtime, root: &Path) {
     ask("pkill -9 -x TextEdit; rm -f /tmp/keys.txt");
 }
 
+/// Sets each wallpaper and measures how long WindowServer and the picture take to answer. Still, dynamic, light and dark, and moving ones take turns.
+/// A moving one is no file to choose: its entry goes into the wallpaper's settings, as System Settings writes it. It has to be in macOS already.
+const WALLPAPERS: &str = r#"
+ObjC.import('AppKit'); ObjC.import('CoreGraphics');
+var out = $.NSFileHandle.fileHandleWithStandardOutput;
+function say(s) { out.writeData($(s + "\n").dataUsingEncoding(4)); }
+var ws = $.NSWorkspace.sharedWorkspace, sc = $.NSScreen.mainScreen, dir = "/System/Library/Desktop Pictures/";
+var names = ["Radial Sky Blue.heic", "Sonoma.heic", "Mac Purple.heic", "Big Sur.madesktop", "Solar Gradients.madesktop", "Hello Metallic Blue.madesktop", "Iridescence.madesktop", "The Beach.madesktop", "Monterey Graphic.madesktop", "Radial Green.madesktop"];
+var fm = $.NSFileManager.defaultManager, home = ObjC.unwrap($.NSHomeDirectory()) + "/Library/Application Support/com.apple.wallpaper/";
+var videos = (ObjC.deepUnwrap(fm.contentsOfDirectoryAtPathError(home + "aerials/videos", null)) || []).filter(function (f) { return /\.mov$/.test(f); });
+function moving(id) {
+  var file = home + "Store/Index.plist", all = $.NSMutableDictionary.dictionaryWithContentsOfFile(file);
+  var about = $.NSPropertyListSerialization.dataWithPropertyListFormatOptionsError($({ assetID: id }), 200, 0, null);
+  var choice = $({ Provider: "com.apple.wallpaper.choice.aerials", Files: [], Configuration: about });
+  var content = $({ Choices: [choice], Shuffle: "$null", EncodedOptionValues: "$null" });
+  var one = $({ Desktop: { Content: content, LastSet: $.NSDate.date, LastUse: $.NSDate.date }, Type: "individual" });
+  var none = $({});
+  all.setObjectForKey(one, "AllSpacesAndDisplays"); all.setObjectForKey(one, "SystemDefault"); all.setObjectForKey(none, "Displays"); all.setObjectForKey(none, "Spaces");
+  var ok = all.writeToFileAtomically(file, true);
+  $.NSTask.launchedTaskWithLaunchPathArguments("/usr/bin/killall", $(["WallpaperAgent"]));
+  return ok;
+}
+say("0 0 " + videos.length + " moving ones");
+for (var n = 0; n < COUNT; n++) {
+  var video = n % 5 == 4 && videos.length, name = video ? videos[n % videos.length] : names[n % names.length], start = Date.now();
+  var ok = video ? moving(name.slice(0, -4)) : ws.setDesktopImageURLForScreenOptionsError($.NSURL.fileURLWithPath(dir + name), sc, $(), null);
+  var longest = 0;
+  while (Date.now() - start < PAUSE) {
+    var t = Date.now();
+    var l = $.CGWindowListCopyWindowInfo(1, 0);
+    longest = Math.max(longest, Date.now() - t);
+    delay(0.05);
+  }
+  say((n + 1) + " " + longest + " " + ok + " " + name);
+}
+"#;
+
+/// Work for the GPU meanwhile: a shared picture and a shared buffer as large as those of Icon Composer, whose pages lie all over the Mac's memory, then thousands of small pieces, as nothing else would show an announcement that is missed only once in a while.
+const LOAD: &str = r#"
+ObjC.import('Metal'); ObjC.import('IOSurface');
+ObjC.bindFunction('MTLCreateSystemDefaultDevice', ['id', []]);
+var d = $.MTLCreateSystemDefaultDevice(), q = d.newCommandQueue, side = 8224, wrong = 0;
+function timed(f) { var t = Date.now(), c = q.commandBuffer, e = c.blitCommandEncoder; f(e); e.endEncoding; c.commit; c.waitUntilCompleted; if (c.status != 4) wrong++; return Date.now() - t; }
+function about(storage) { var a = $.MTLTextureDescriptor.texture2DDescriptorWithPixelFormatWidthHeightMipmapped(115, side, side, false); a.storageMode = storage; a.usage = 5; return a; }
+var s = $.IOSurface.alloc.initWithProperties($({ IOSurfaceWidth: side, IOSurfaceHeight: side, IOSurfaceBytesPerElement: 8, IOSurfacePixelFormat: 0x52476841 }));
+var shared = d.newTextureWithDescriptorIosurfacePlane(about(1), s, 0), own = d.newTextureWithDescriptor(about(2)), b = d.newBufferWithLengthOptions(64 << 20, 0);
+var all = [timed(function (e) { e.copyFromTextureToTexture(shared, own); }), timed(function (e) { e.copyFromTextureToTexture(own, shared); e.synchronizeResource(shared); }), timed(function (e) { e.fillBufferRangeValue(b, $.NSMakeRange(0, 64 << 20), 7); }), 0];
+for (var n = 0; n < 300; n++) all[3] = Math.max(all[3], timed(function (e) { e.fillBufferRangeValue(b, $.NSMakeRange(0, 4096), n); }));
+all.concat(wrong).join(" ");
+"#;
+
+fn wallpaper(vm: &Runtime, root: &Path, count: u32) {
+    let ask = |command: &str| ssh::exec(root, command, seconds(60)).expect("ssh").1;
+    if vm.pid() == 0 { started(vm, root); }
+    ask(&format!("rm -f /tmp/rwsm-load*; cat > /tmp/load.js <<'END'\n{LOAD}\nEND\nnohup sh -c 'until [ -e /tmp/rwsm-load-end ]; do osascript -l JavaScript /tmp/load.js; sleep 3; done' > /tmp/rwsm-load 2>&1 < /dev/null &\nopen -a Safari; open -a Calculator; open -a TextEdit; open -a Maps; sleep 8"));
+    let from = ask("date '+%Y-%m-%d %H:%M:%S'").trim().to_string();
+    let frames = Frames::open(vm.pid()).expect("the shared screen");
+    let script = WALLPAPERS.replace("COUNT", &count.to_string()).replace("PAUSE", "2000");
+    let mut run = ssh::session(root).expect("ssh");
+    let mut run = run.arg("osascript -l JavaScript -").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("ssh");
+    std::io::Write::write_all(&mut run.stdin.take().unwrap(), script.as_bytes()).unwrap();
+    let (tell, lines) = std::sync::mpsc::channel();
+    let output = run.stdout.take().unwrap();
+    std::thread::spawn(move || for line in std::io::BufRead::lines(std::io::BufReader::new(output)).map_while(Result::ok) { let _ = tell.send(line); });
+    let (mut picture, mut slow, mut done) = (Vec::new(), 0, 0);
+    let mut last = Instant::now();
+    while done < count && last.elapsed() < seconds(30) {
+        follow(&frames, &mut picture, seconds(1) / 4);
+        for line in lines.try_iter() {
+            if line.starts_with("0 ") { println!("{}", &line[4..]); continue; }
+            let longest: u32 = line.split(' ').nth(1).and_then(|n| n.parse().ok()).expect("a time");
+            (done, last) = (done + 1, Instant::now());
+            if longest > 1000 { slow += 1; println!("WindowServer stood still for {longest} ms: {line}"); }
+        }
+    }
+    let _ = run.kill();
+    let load = ask("touch /tmp/rwsm-load-end; cat /tmp/rwsm-load");
+    // A line for each round: longest times in ms, then how many pieces of work failed.
+    let rounds: Vec<Vec<u32>> = load.lines().map(|l| l.split(' ').map_while(|n| n.parse().ok()).collect()).collect();
+    let good = !rounds.is_empty() && rounds.iter().all(|r| matches!(r[..], [.., 0] if r.len() == 5));
+    if !good { println!("the load: {load}"); }
+    let most = |n: usize| rounds.iter().filter_map(|r| r.get(n)).max().copied().unwrap_or(0);
+    println!("{} rounds of work for the GPU; longest: a large picture there {} ms, back {} ms, a large buffer {} ms, a small one {} ms", rounds.len(), most(0), most(1), most(2), most(3));
+    save(&frames, &picture);
+    let log = std::fs::read_to_string(vm.vm_dir().join("logs\\qemu.log")).unwrap_or_default();
+    let stuck: Vec<&str> = log.lines().filter(|l| ["didn't announce", "isn't done after", "gave up waiting", "goes on after"].iter().any(|t| l.contains(t))).collect();
+    for l in stuck.iter().take(40) { println!("{l}"); }
+    // What macOS itself says about GPU work that didn't end within 1 s.
+    let waited = ask(&format!("/usr/bin/log show --start '{from}' --style compact --predicate 'process == \"kernel\" AND eventMessage CONTAINS \"wait for\" AND eventMessage CONTAINS \"expired\"' 2>/dev/null | grep -c expired"));
+    println!("{done} of {count} wallpapers, {slow} times over 1 s, {} lines about stuck commands, macOS waited over 1 s for the GPU {} times", stuck.len(), waited.trim());
+    println!("{}", if done == count && slow == 0 && stuck.is_empty() && waited.trim() == "0" && good { "PASSED" } else { "FAILED" });
+}
+
 fn pause(vm: &Runtime, root: &Path, time: Duration) {
     let ask = |command: &str| ssh::exec(root, command, seconds(20)).expect("ssh");
     let boot = ask("sysctl -n kern.boottime | cut -d, -f1").1;
@@ -281,8 +375,12 @@ fn windows(vm: &Arc<Runtime>, root: &Path) {
     println!("{}", streamer.status_json());
     assert_eq!(streamer.status_json()["transport"], "memory");
     std::fs::write(std::env::temp_dir().join("rwsm-gate-window.bmp"), streamer.picture(find().unwrap() as u32).unwrap()).unwrap();
+    let evidence = || std::fs::metadata(root.join("logs\\macos-silent.log")).map_or(0, |f| f.len());
+    let before = evidence();
     vm.pause().expect("pause");
     sleep(seconds(30));
+    assert_eq!(evidence(), before, "a pause isn't a silent macOS");
+    assert!(!streamer.watching() && find().is_some_and(|id| streamer.picture(id as u32).is_some()), "the window went while macOS was silent");
     vm.resume().expect("resume");
     streamer.kick();
     wait("the window after the pause", 30, &|| streamer.watching() && find().is_some());
@@ -291,6 +389,17 @@ fn windows(vm: &Arc<Runtime>, root: &Path) {
     type_keys(20);
     let _ = ssh::exec(root, "pkill -x Calculator", seconds(10));
     println!("closed after {:.0} ms", wait("no window", 20, &|| find().is_none()));
+    // In desktop mode a new reporter leaves the wallpaper alone; app windows get the flat one back.
+    let wallpaper = |set: &str| ssh::exec(root, &format!("osascript -l JavaScript -e 'ObjC.import(\"AppKit\"); var w = $.NSWorkspace.sharedWorkspace, s = $.NSScreen.mainScreen; {set} ObjC.unwrap(w.desktopImageURLForScreen(s).lastPathComponent)'"), seconds(30)).expect("ssh").1.trim().to_string();
+    streamer.set_desktop_mode(true);
+    wallpaper("w.setDesktopImageURLForScreenOptionsError($.NSURL.fileURLWithPath(\"/System/Library/Desktop Pictures/Sonoma.heic\"), s, $(), null);");
+    let _ = ssh::exec(root, "pkill -f 'osascript -l JavaScript -$'", seconds(10));
+    wait("the reporter's end", 20, &|| !streamer.watching());
+    wait("a new reporter", 60, &|| streamer.watching());
+    sleep(seconds(2));
+    assert_eq!(wallpaper(""), "Sonoma.heic");
+    streamer.set_desktop_mode(false);
+    wait("the flat wallpaper", 60, &|| wallpaper("") == "backdrop.png");
     streamer.stop();
     compositor.stop();
     println!("PASSED");
@@ -328,6 +437,7 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("parts") { return parts(&vm, &root); }
     if std::env::args().nth(1).as_deref() == Some("usb") { return usb(&vm, &root); }
     if std::env::args().nth(1).as_deref() == Some("keys") { return keys(&vm, &root); }
+    if std::env::args().nth(1).as_deref() == Some("wallpaper") { return wallpaper(&vm, &root, std::env::args().nth(2).map_or(50, |n| n.parse().unwrap())); }
     if std::env::args().nth(1).as_deref() == Some("pause") { return pause(&vm, &root, seconds(std::env::args().nth(2).unwrap().parse().unwrap())); }
     if std::env::args().nth(1).as_deref() == Some("windows") { return windows(&vm, &root); }
     let real = |p: &Path| std::fs::canonicalize(p).unwrap();

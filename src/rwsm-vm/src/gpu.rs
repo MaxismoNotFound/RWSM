@@ -6,6 +6,7 @@ use crate::mem::Ram;
 use crate::pci::{About, Bar, Function, MSI};
 use crate::screen::Screen;
 use crate::task::Task;
+use rwsm_gpu::pipeline::MAKING;
 use rwsm_gpu::render::{Mac, Renderer, Ticket};
 use rwsm_gpu::state::{long, words, Object};
 use rwsm_gpu::vulkan::{Vulkan, Window};
@@ -36,6 +37,8 @@ const SHARED: u64 = 0x101c;
 const CHANNELS: u64 = 0x400;
 /// The driver has put commands into this channel.
 const KICK: u64 = 0x1020;
+/// The driver waited too long for this channel: it has cancelled what isn't finished, and the channel is to be read again.
+const AGAIN: u64 = 0x1028;
 /// The queue's memory. It starts with the number of the last finished command of each channel.
 const QUEUE: u64 = 0x1030;
 // 0x1034: the driver writes the version it speaks, 6, and reads the one to use, so it keeps what was written.
@@ -43,6 +46,8 @@ const QUEUE: u64 = 0x1030;
 const PORTS: u64 = 0x122c;
 
 // Commands.
+/// One that the driver has cancelled, on any channel: it only counts as finished.
+const CANCELLED: u32 = 0x1e;
 const END_TASK: u32 = 0x20;
 const UNMAPPED: u32 = 0x22;
 const END_OBJECT: u32 = 0x25;
@@ -96,10 +101,25 @@ fn info(v: &Vulkan) -> [(u32, u32); 11] {
 /// With RWSM_GPU_DUMP the log also gets each access to a register, each command, the content of the drawing work, and each object that is new or has changed since the task's last work. For development: this is what is on the Mac's screen.
 type Dump = Option<HashMap<(u32, u32), (u32, Object)>>;
 
-/// A finished command: channel, number. The ticket: what the GPU has to do first. The size: that was a picture for the screen.
-type Finished = (u32, u32, Option<Ticket>, Option<Size>);
+/// Which command it is, for the log. Most start with their task's number.
+#[derive(Clone, Copy)]
+struct Which { channel: u32, number: u32, what: u32, first: u32 }
+impl std::fmt::Display for Which { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "command {} of channel {} ({:#x}, task {})", self.number, self.channel, self.what, self.first) } }
 
-pub struct Gpu { dump: bool, last: Mutex<(bool, u64, u64, u32)>, registers: Mutex<Vec<u8>>, machine: Weak<Machine>, function: OnceLock<Weak<Function>>, kicks: Mutex<Sender<u32>>, /// Commands of each channel that wait for the GPU.
+/// A finished command. The ticket: what the GPU has to do first. The size: that was a picture for the screen.
+type Finished = (Which, Option<Ticket>, Option<Size>);
+
+/// What a thread is busy with, since when, and whether the log says so already.
+type Busy = Option<(Which, Instant, bool)>;
+/// Longer than this for one command is worth a line in the log.
+const LONG: Duration = Duration::from_secs(1);
+
+/// How far a channel is read, since when nothing changes although there is more, and whether the log says so already.
+type Seen = (u32, Option<Instant>, bool);
+
+pub struct Gpu { dump: bool, last: Mutex<(bool, u64, u64, u32)>, registers: Mutex<Vec<u8>>, machine: Weak<Machine>, function: OnceLock<Weak<Function>>, kicks: Mutex<Sender<u32>>, /// Kicks that aren't done.
+    kicked: AtomicU32, /// The command that is being taken, and the one whose end is waited for.
+    busy: [Mutex<Busy>; 2], /// Commands of each channel that wait for the GPU.
     waiting: Mutex<[u32; 32]>, screen: Arc<Screen>, /// Where the display's page is. 0: macOS has none yet.
     display: AtomicU64 }
 
@@ -123,7 +143,7 @@ impl Gpu {
         let mut registers = vec![0; SIZE as usize];
         put(&mut registers, PORTS, 4, 1);
         let (kicks, take) = channel();
-        let gpu = Arc::new(Gpu { dump: std::env::var_os("RWSM_GPU_DUMP").is_some(), last: Mutex::new((false, 0, 0, 0)), registers: Mutex::new(registers), machine: Arc::downgrade(machine), function: OnceLock::new(), kicks: Mutex::new(kicks), waiting: Mutex::new([0; 32]), screen: screen.clone(), display: AtomicU64::new(0) });
+        let gpu = Arc::new(Gpu { dump: std::env::var_os("RWSM_GPU_DUMP").is_some(), last: Mutex::new((false, 0, 0, 0)), registers: Mutex::new(registers), machine: Arc::downgrade(machine), function: OnceLock::new(), kicks: Mutex::new(kicks), kicked: AtomicU32::new(0), busy: Default::default(), waiting: Mutex::new([0; 32]), screen: screen.clone(), display: AtomicU64::new(0) });
         let f = Function::new(machine, about, [Some(Bar::Mem(SIZE)), None, None, None, None, None], Some(gpu.clone()), None, &[MSI.to_vec()]);
         let _ = gpu.function.set(Arc::downgrade(&f));
         let (finished, wait) = channel::<Finished>();
@@ -132,21 +152,28 @@ impl Gpu {
         std::thread::Builder::new().name("gpu".into()).spawn(move || worker.run(take)).map_err(|e| e.to_string())?;
         let beat = Arc::downgrade(&gpu);
         std::thread::Builder::new().name("gpu display".into()).spawn(move || {
-            let mut next = Instant::now();
+            let (mut next, mut seen) = (Instant::now(), [(0, None, false); 32]);
             loop {
                 next += Duration::from_nanos(16_666_667);
                 match next.checked_duration_since(Instant::now()) { Some(time) => std::thread::sleep(time), None => next = Instant::now() }   // the PC slept
                 let Some(g) = beat.upgrade() else { return };
                 g.beat();
+                g.look(&mut seen);
             }
         }).map_err(|e| e.to_string())?;
         let gpu = Arc::downgrade(&gpu);
-        std::thread::Builder::new().name("gpu finished".into()).spawn(move || for (channel, number, ticket, picture) in wait {
-            if let Some(t) = ticket { t.wait(); }
+        std::thread::Builder::new().name("gpu finished".into()).spawn(move || for (which, ticket, picture) in wait {
+            if let Some(t) = ticket {
+                if let Some(g) = gpu.upgrade() { g.now(1, Some(which)); }
+                // The machine is there as long as something in it isn't finished.
+                let m = gpu.upgrade().and_then(|g| g.machine.upgrade());
+                t.wait(&|at, b| if let Some(m) = &m { m.ram.write(at, b); });
+            }
             let Some(g) = gpu.upgrade() else { return };
+            g.now(1, None);
             if let Some(size) = picture { g.screen.shown(size); }
-            g.finish(channel, number);
-            g.waiting.lock().unwrap()[channel as usize] -= 1;
+            g.finish(which.channel, which.number);
+            g.waiting.lock().unwrap()[which.channel as usize] -= 1;
         }).map_err(|e| e.to_string())?;
         Ok(f)
     }
@@ -158,6 +185,39 @@ impl Gpu {
         if (l.0, l.1, l.2) == (write, offset, value) { l.3 += 1; if l.3.is_power_of_two() { crate::note!("gpu:   again, {} times", l.3); } return; }
         *l = (write, offset, value, 0);
         crate::note!("gpu: {} {offset:#06x} ({size}) {} {value:#x}", if write { "write" } else { "read " }, if write { "<-" } else { "->" });
+    }
+
+    /// Notes what a thread is busy with: 0 takes commands, 1 waits for the GPU.
+    fn now(&self, thread: usize, which: Option<Which>) {
+        let before = std::mem::replace(&mut *self.busy[thread].lock().unwrap(), which.map(|w| (w, Instant::now(), false)));
+        if let Some((w, since, true)) = before { crate::note!("gpu: {w} took {:.2} s", since.elapsed().as_secs_f64()); }
+    }
+
+    /// Looks for commands that don't get done, for the log.
+    fn look(&self, seen: &mut [Seen; 32]) {
+        let Some(m) = self.machine.upgrade() else { return };
+        if m.stop.paused() { *seen = [(0, None, false); 32]; return; }
+        for (thread, busy) in self.busy.iter().enumerate() {
+            let Some((which, since, told @ false)) = &mut *busy.lock().unwrap() else { continue };
+            if since.elapsed() < LONG { continue; }
+            *told = true;
+            crate::note!("gpu: {which} isn't done after {} s: {}", LONG.as_secs(), if thread == 1 { "the PC's GPU is still busy" } else if MAKING.load(SeqCst) != 0 { "a shader is being made" } else { "it is still being taken, or waits for a lock" });
+        }
+        let r = self.registers.lock().unwrap();
+        let (on, shared) = (get(&r, ON, 4) & 1 != 0, get(&r, SHARED, 4) << 12);
+        drop(r);
+        if !on || shared == 0 { return; }
+        for (channel, s) in seen.iter_mut().enumerate().skip(1) {
+            let entry = shared + CHANNELS + channel as u64 * 20 - 20;
+            let (written, read) = (m.ram.u32(entry), m.ram.u32(entry + 4));
+            if read != written && read == s.0 && self.kicked.load(SeqCst) == 0 {
+                let since = *s.1.get_or_insert_with(Instant::now);
+                if !s.2 && since.elapsed() > Duration::from_millis(100) { s.2 = true; crate::note!("gpu: channel {channel} has unread commands, {} bytes, that macOS didn't announce", written.wrapping_sub(read)); }
+            } else {
+                if let (_, Some(since), true) = s { crate::note!("gpu: channel {channel} goes on after {:.2} s", since.elapsed().as_secs_f64()); }
+                *s = (read, None, false);
+            }
+        }
     }
 
     /// Tells macOS that a command is done.
@@ -196,6 +256,8 @@ impl Mac for Side<'_> {
     fn list(&self, task: u32) -> Vec<(u32, u64)> { self.tasks.get(&task).map_or(vec![], |t| t.list(self.ram)) }
     fn object(&self, task: u32, number: u32) -> Option<Object> { self.tasks.get(&task)?.object(self.ram, number) }
     fn read(&self, task: u32, at: u64, len: u64) -> Option<Vec<u8>> { self.tasks.get(&task)?.read(self.ram, at, len) }
+    fn copy(&self, task: u32, at: u64, to: &mut [u8]) -> bool { self.tasks.get(&task).is_some_and(|t| t.copy(self.ram, at, to)) }
+    fn parts(&self, task: u32, at: u64, len: u64) -> Option<Vec<(u64, u64)>> { self.tasks.get(&task)?.parts(self.ram, at, len, true) }
     fn window(&self, task: u32, at: u64, len: u64) -> Option<Window> {
         let t = self.tasks.get(&task)?;
         let (parts, writable) = match t.parts(self.ram, at, len, true) { Some(p) => (p, true), None => (t.parts(self.ram, at, len, false)?, false) };
@@ -210,15 +272,30 @@ struct Worker { gpu: Weak<Gpu>, renderer: Renderer, tasks: HashMap<u32, Task>, s
 
 impl Worker {
     fn run(mut self, kicks: Receiver<u32>) {
-        let mut last = Instant::now();
+        const SOON: Duration = Duration::from_millis(1);
+        let (mut last, mut looked, mut unsure) = (Instant::now(), Instant::now(), false);
         loop {
-            let channel = kicks.recv_timeout(Duration::from_millis(100));
+            let channel = kicks.recv_timeout(if unsure { SOON } else { Duration::from_millis(100) });
             if channel == Err(RecvTimeoutError::Disconnected) { return; }
             let Some(gpu) = self.gpu.upgrade() else { return };
             let Some(m) = gpu.machine.upgrade() else { return };
             // shortcut: only for 5 s after macOS's last command, so that the GPU can sleep while nothing happens; what comes next is 0.4 s late then. Longer if that is felt.
-            if let Ok(channel) = channel { self.commands(&gpu, &m, channel, None); last = Instant::now(); } else if last.elapsed() < Duration::from_secs(5) { self.renderer.stay_awake(&Side { ram: &m.ram, tasks: &self.tasks }); }
+            if let Ok(channel) = channel { self.commands(&gpu, &m, channel, None); gpu.kicked.fetch_sub(1, SeqCst); last = Instant::now(); unsure = true; } else if !unsure && last.elapsed() < Duration::from_secs(5) { self.renderer.stay_awake(&Side { ram: &m.ram, tasks: &self.tasks }); }
+            // The driver adds a command and then looks whether the one before was read; if it wasn't, it says nothing. Without a barrier in between it can see an old answer while this has just seen the channel empty. So all channels are looked at once more a moment later, or that command and macOS's screen would wait for good.
+            if channel.is_err() || looked.elapsed() >= SOON {
+                for c in Self::unread(&gpu, &m) { self.commands(&gpu, &m, c, None); }
+                (looked, unsure) = (Instant::now(), channel.is_ok());
+            }
         }
+    }
+
+    /// The channels with commands that weren't read.
+    fn unread(gpu: &Gpu, m: &Machine) -> Vec<u32> {
+        let r = gpu.registers.lock().unwrap();
+        let (on, shared) = (get(&r, ON, 4) & 1 != 0, get(&r, SHARED, 4) << 12);
+        drop(r);
+        if !on || shared == 0 { return vec![]; }
+        (1..32).filter(|&c| { let entry = shared + CHANNELS + c as u64 * 20 - 20; m.ram.u32(entry) != m.ram.u32(entry + 4) }).collect()
     }
 
     /// Takes the commands that the driver has put into a channel. Channel 0 is the queue of the registers.
@@ -244,16 +321,19 @@ impl Worker {
             let done = if let Some(c) = &c {
                 if self.dump.is_some() { crate::note!("gpu: channel {channel} command {}: {:#x} {}", c.number, c.what, c.body.iter().map(|w| format!("{w:08x}")).collect::<Vec<_>>().join(" ")); }
                 for &(other, number) in &c.after { self.first(gpu, m, other, number); }
+                let which = Which { channel, number: c.number, what: c.what, first: c.body.first().copied().unwrap_or(0) };
+                gpu.now(0, Some(which));
                 let ticket = if channel == DISPLAY { self.display(gpu, &m.ram, c) } else { self.command(&m.ram, channel, c) };
+                gpu.now(0, None);
                 self.taken[channel as usize] = c.number;
-                Some((c.number, ticket, self.shows.take()))
+                Some((which, ticket, self.shows.take()))
             } else { crate::note!("gpu: channel {channel}: no command at {read:#x}, written up to {written:#x}, size {size:#x}"); None };
             let next = c.map_or(written, |c| c.next);
             if channel == 0 { put(&mut gpu.registers.lock().unwrap(), READ, 4, next as u64); } else { m.ram.write(entry + 4, &next.to_le_bytes()); }
             // Each channel's commands are finished in their order, and only after the driver can see that they were read.
-            if let Some((number, ticket, picture)) = done {
+            if let Some((which, ticket, picture)) = done {
                 let mut waiting = gpu.waiting.lock().unwrap();
-                if ticket.is_none() && waiting[channel as usize] == 0 { drop(waiting); gpu.finish(channel, number); } else { waiting[channel as usize] += 1; let _ = self.finished.send((channel, number, ticket, picture)); }
+                if ticket.is_none() && waiting[channel as usize] == 0 { drop(waiting); gpu.finish(channel, which.number); } else { waiting[channel as usize] += 1; let _ = self.finished.send((which, ticket, picture)); }
             }
         }
         self.busy &= !(1 << channel);
@@ -374,7 +454,7 @@ fn objects(ram: &Ram, number: u32, task: &Task, seen: &mut HashMap<(u32, u32), (
 
 /// Whether docs/rust-vm-engine-gpu.md says what this command of the driver itself means.
 fn known(channel: u32, what: u32) -> bool {
-    match channel { 0 => [END_TASK, 0x30, HEAP, NEW_TASK, DEVICE_INFO].contains(&what), 1 => what == WORK, 2 => [UNMAPPED, END_OBJECT, END_STATE, END_PICTURE, MAPPED, PIPELINE_INFO, BACK].contains(&what), 4 => [CHANGED, SHOW].contains(&what), DISPLAY => [PLUG, 2, 4, 5, PICTURE, PICTURE_GAMMA].contains(&what), _ => false }
+    what == CANCELLED || match channel { 0 => [END_TASK, 0x30, HEAP, NEW_TASK, DEVICE_INFO].contains(&what), 1 => what == WORK, 2 => [UNMAPPED, END_OBJECT, END_STATE, END_PICTURE, MAPPED, PIPELINE_INFO, BACK].contains(&what), 4 => [CHANGED, SHOW].contains(&what), DISPLAY => [PLUG, 2, 4, 5, PICTURE, PICTURE_GAMMA].contains(&what), _ => false }
 }
 
 /// What the display's page says about it: where, and the bytes. The rest, such as its colours, stays as the driver writes it.
@@ -431,7 +511,8 @@ impl Device for Gpu {
     fn write(&self, _: u8, offset: u64, size: u8, value: u64) {
         self.log(true, offset, size, value);
         put(&mut self.registers.lock().unwrap(), offset, size, value);
-        let channel = match offset { WRITTEN => 0, KICK if (1..32).contains(&value) => value as u32, _ => return };
+        let channel = match offset { WRITTEN => 0, KICK if (1..32).contains(&value) => value as u32, AGAIN => { crate::note!("gpu: macOS gave up waiting for channel {value}"); return } _ => return };
+        self.kicked.fetch_add(1, SeqCst);
         let _ = self.kicks.lock().unwrap().send(channel);
     }
 }
@@ -458,6 +539,23 @@ mod tests {
         // One that starts at the ring's end and goes on at its start.
         let ring = [4, 7, 9, 0x20, 16];
         assert_eq!(Command::read(12, 28, 20, |at| ring[at as usize / 4]), Some(Command { what: 0x20, number: 4, body: vec![7], next: 28, after: vec![] }));
+    }
+
+    /// The driver adds a command, then looks whether the one before was read, and says nothing if it wasn't. RWSM does the same the other way round, so both can miss each other. macOS's screen then stood still for good.
+    #[test]
+    fn finds_commands_that_nobody_announced() {
+        let Ok(renderer) = renderer("", std::env::temp_dir().join("rwsm-no-shaders")) else { return println!("no GPU here") };
+        let m = Arc::new(Machine::new(1, 64 << 20).unwrap());
+        let f = Gpu::function(&m, &Screen::new((640, 480), Arc::new(rwsm_runtime::vm::frames::Frames::new(std::process::id()).unwrap())), renderer, None).unwrap();
+        let set = |at, v| f.registers.as_ref().unwrap().write(0, at, 4, v);
+        let put = |at: u64, words: &[u32]| for (i, w) in words.iter().enumerate() { m.ram.write(at + i as u64 * 4, &w.to_le_bytes()); };
+        // Channel 2: its pages are listed in page 3, the only one is page 4.
+        put(0x3000, &[4]);
+        put(0x4000, &[CANCELLED, 12, 7]);
+        put(0x2000 + CHANNELS + 20, &[12, 0, 0, 2, 3]);
+        for (at, v) in [(QUEUE, 1), (SHARED, 2), (ON, 1)] { set(at, v); }
+        let start = Instant::now();
+        while m.ram.u32(0x1008) != 7 { assert!(start.elapsed() < Duration::from_secs(1), "nobody read it"); std::thread::sleep(Duration::from_millis(1)); }
     }
 
     #[test]

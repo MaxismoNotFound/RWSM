@@ -256,6 +256,8 @@ pub struct Streamer {
     shell: Mutex<Option<Shell>>,
     recent: Mutex<()>,
     reporter: Mutex<Option<Child>>,
+    /// The reporter was ended so that a new one starts.
+    new_reporter: AtomicBool,
     /// To wake them.
     capture_thread: OnceLock<Thread>,
     input_thread: OnceLock<Thread>,
@@ -293,7 +295,7 @@ impl Streamer {
             }),
             held: Default::default(), screen: Default::default(), frames: Default::default(), queue: Default::default(), share: Default::default(),
             clipboard: Default::default(), on_clipboard: OnceLock::new(), shell: Default::default(), recent: Default::default(),
-            reporter: Default::default(), capture_thread: OnceLock::new(), input_thread: OnceLock::new(),
+            reporter: Default::default(), new_reporter: Default::default(), capture_thread: OnceLock::new(), input_thread: OnceLock::new(),
             watch_thread: OnceLock::new(), threads: Default::default(),
         })
     }
@@ -419,6 +421,8 @@ impl Streamer {
             st.offsets.clear();
             st.fullscreen.clear();
             if on && self.watching() { self.sync_desktop(st, true); }
+            // App windows need the flat backdrop, which only a new reporter sets.
+            if !on { if let Some(r) = &mut *lock(&self.reporter) { self.new_reporter.store(true, Relaxed); let _ = r.kill(); } }
         }
         if self.watching() { self.background(move |s| s.apply_desktop_profile(on)); }
     }

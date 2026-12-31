@@ -34,8 +34,8 @@ try {
 var so = $.NSFileHandle.fileHandleWithStandardOutput;
 function out(s) { so.writeData($(s + "\n").dataUsingEncoding($.NSUTF8StringEncoding)); }
 // The runtime's desktop is one flat colour. Nothing else is ever shown, and the host turns
-// that colour transparent where it shows through a window's rounded corners.
-try {
+// that colour transparent where it shows through a window's rounded corners. Not in desktop mode.
+if (!desktopMode) try {
   var dir = "/Users/rwsm/Library/Application Support/RWSM", png = dir + "/backdrop.png";
   var fm = $.NSFileManager.defaultManager;
   fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $(), null);

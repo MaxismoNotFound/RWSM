@@ -24,7 +24,7 @@ PCI `106b:eeee`, registers in BAR 0, one MSI interrupt. The driver looks for the
 | `0x102c` | not 0: something failed. The driver then handles a fault |
 | `0x101c` | page with the other channels, from `0x400` on |
 | `0x1020` | the driver has put commands into this channel |
-| `0x1028` | a channel, 10 s after it didn't answer |
+| `0x1028` | a channel that didn't answer for 10 s. The driver then marks the commands it gave up as `0x1e`. The engine writes a line; it needs nothing else, because it looks at all channels by itself |
 | `0x1030` | first page of the queue's memory. It starts with the number of the last finished command of each channel |
 | `0x1034` | the driver writes its version, 6, and reads the version to use |
 | `0x1200` | 0 is written at the start; unknown |
@@ -33,6 +33,8 @@ PCI `106b:eeee`, registers in BAR 0, one MSI interrupt. The driver looks for the
 A channel's entry has 20 bytes: written, read, unknown, its number, and a page that lists the pages of its commands: 16 for channels 1 and 2, 1 for channel 5, then zeros. Written and read only count up here too. Channels 1 to 4 come with the start (their names in the driver include Uploads, Downloads and Immediate), 5 with the display.
 
 **The driver says nothing about a command that it adds before the device has read the one before it.** The device has to look at "written" again after each command, and only after it has written "read".
+
+**That isn't enough.** On 30 December 2026 a command on channel 2 (408 bytes) stayed unread and unannounced, and macOS's screen stood still until the trial was ended. The likely reason: the driver writes the command and then reads "read" without a barrier between them, so a processor can still see the old value although the device has just found the channel empty. A device in the processor's own hypervisor can't add that barrier. So the engine looks at all channels once more 1 ms after the last announcement, and every 0.1 s when nothing comes (test `finds_commands_that_nobody_announced`).
 
 A command is what it is, its length with this header, its number in the channel, and its content. The upper half of its first word is how many commands of other channels have to be done first; they stand before the content, 2 words each: channel, number. Drawing work comes so when what it needs is still under way (`0x10037`, only 1 was seen).
 
@@ -54,6 +56,7 @@ A command is what it is, its length with this header, its number in the channel,
 | `0x34` | 4 | the Mac has written to shared pictures: task, count, then object and `0x1000001` for each. Comes before the GPU's next use |
 | `0x35` | 4 | the Mac needs what the GPU drew: task, count, objects. Their content has to be in the Mac's memory before this counts as finished. Comes when a program reads a shared picture, and before memory is taken away |
 | `0x01` | 5 | the display's shared state: display, page |
+| `0x1e` | any | a command that the driver has cancelled, for instance before macOS restarts. It only has to count as finished |
 
 ## Device info
 
@@ -142,6 +145,10 @@ A record is what it is, its length in bytes, the object's own number, and its co
 | 256 MB in runs of 4 pages | 30 ms, 8 ms | 30.5 ms, 0.9 ms |
 | Copy to the GPU, back (16 MB and more) | 13 to 16, 5 to 8.4 GB/s | about 27, 20 to 28 GB/s |
 | Windows at once | 20,000 without a failure | 20,000 without a failure |
+
+**Large pictures are copied instead.** Each part of a window takes several calls of Windows, about 2 us at best, and all of macOS's drawing waits for the one thread that makes them. A new document of Icon Composer has shared pictures of 8224 x 8224 (528 MB, 131,000 parts); on the UHD Graphics 770 a single command then took 9.4 to 37.5 s, and macOS stood still. So a picture in more than 64 parts is copied to the GPU, and what the GPU drew is written back before its command counts as finished (test `copies_scattered_pictures`). Smaller ones still use a window.
+
+shortcut: large shared buffers keep their window, because both sides may write to them at any time. 256 MB takes 0.1 to 1 s. Several times, with 4 GB for macOS and its memory full, making such a window took 2 to 34 s: Windows held a lock of the engine's memory while one of its own threads was busy. What starts that thread wasn't found, and it didn't come back in later runs.
 
 **"Alloc size: 8298496 larger than provided buffer: 8294400"** is WindowServer cutting one picture of the whole screen into tiles of up to 1024 x 1024 that share its memory, when the login window connects. Apple's driver counts a tile's size as its offset plus whole lines, so in the last row it refuses every tile that isn't at the left edge. At 1920 x 1080 that is one tile, and WindowServer goes on. At 2560 x 1440 it is two; there WindowServer crashed 2 ms later in several starts, not in all, and macOS started it again after 6 s. The driver's calculation has no way around this, and no answer to "device info" that was tried changes it: fields 2, 7, 9 to 28, 33, 34, 36 to 38, 40 to 42 and 44, one or several at a time. So a start above 1920 x 1080 can take about 10 s longer.
 

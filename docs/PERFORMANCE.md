@@ -9,6 +9,12 @@
 Leave enough memory and CPU resources for Windows. Large projects and multiple
 simulator devices may need more. SSD storage is recommended.
 
+## Graphics beside a game
+
+macOS shares the graphics card with Windows' programs. A game that keeps the card
+fully busy leaves RWSM a turn about every 60 ms, so macOS becomes slow and can
+stand still for a second or more. Limit the game's frame rate, or close it.
+
 ## Setup and platform differences
 
 A complete initial setup on an SSD-equipped, hardware-accelerated x64 PC is

@@ -202,7 +202,8 @@ enum Home { Own(Room), Mac(vk::DeviceMemory, #[allow(dead_code)] Window) }
 pub struct Buffer { vulkan: Arc<Vulkan>, pub raw: vk::Buffer, pub address: u64, pub len: u64, home: Home }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Where { Gpu, /// The PC writes, the GPU reads.
-    Both }
+    Both, /// In the PC's memory, for both to read and write.
+    Pc }
 
 const USES: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS.as_raw() | vk::BufferUsageFlags::STORAGE_BUFFER.as_raw() | vk::BufferUsageFlags::UNIFORM_BUFFER.as_raw() | vk::BufferUsageFlags::UNIFORM_TEXEL_BUFFER.as_raw() | vk::BufferUsageFlags::STORAGE_TEXEL_BUFFER.as_raw()
     | vk::BufferUsageFlags::VERTEX_BUFFER.as_raw() | vk::BufferUsageFlags::INDEX_BUFFER.as_raw() | vk::BufferUsageFlags::INDIRECT_BUFFER.as_raw() | vk::BufferUsageFlags::TRANSFER_SRC.as_raw() | vk::BufferUsageFlags::TRANSFER_DST.as_raw());
@@ -213,7 +214,7 @@ impl Buffer {
         let need = v.dev.get_buffer_memory_requirements(raw);
         use vk::MemoryPropertyFlags as P;
         let both = P::HOST_VISIBLE | P::HOST_COHERENT;
-        let wants = match place { Where::Gpu => vec![P::DEVICE_LOCAL], Where::Both => vec![P::DEVICE_LOCAL | both, both] };
+        let wants = match place { Where::Gpu => vec![P::DEVICE_LOCAL], Where::Both => vec![P::DEVICE_LOCAL | both, both], Where::Pc => vec![both | P::HOST_CACHED, both] };
         let room = v.room(need, &wants, false).inspect_err(|_| v.dev.destroy_buffer(raw, None))?;
         let _ = v.dev.bind_buffer_memory(raw, room.memory, room.at);
         Ok(Buffer { vulkan: v.clone(), raw, address: v.dev.get_buffer_device_address(&vk::BufferDeviceAddressInfo::default().buffer(raw)), len, home: Home::Own(room) })
@@ -238,6 +239,10 @@ impl Buffer {
     pub fn write(&self, at: u64, bytes: &[u8]) {
         if let Home::Own(r) = &self.home { if !r.mapped.is_null() && at + bytes.len() as u64 <= self.len { unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), r.mapped.add(at as usize), bytes.len()); } } }
     }
+    fn mapped(&self) -> (*mut u8, usize) { match &self.home { Home::Own(r) if !r.mapped.is_null() => (r.mapped, self.len as usize), _ => (std::ptr::dangling_mut(), 0) } }
+    /// Its content, empty without one that the PC sees. The GPU has to be done with it.
+    pub fn bytes(&self) -> &[u8] { let (at, len) = self.mapped(); unsafe { std::slice::from_raw_parts(at, len) } }
+    pub fn bytes_mut(&mut self) -> &mut [u8] { let (at, len) = self.mapped(); unsafe { std::slice::from_raw_parts_mut(at, len) } }
     pub fn holds(&self, at: u64, len: u64) -> bool { at.checked_add(len).is_some_and(|end| end <= self.len) }
 }
 impl Drop for Buffer {

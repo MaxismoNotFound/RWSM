@@ -29,13 +29,13 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Writes a line to the log, with the time since the start.
+/// Writes a line to the log, with the time of day and the time since the start.
 #[macro_export]
 macro_rules! note { ($($t:tt)*) => { $crate::log(format_args!($($t)*)) } }
 
 pub fn log(text: std::fmt::Arguments) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    eprintln!("{:>9.3} {text}", START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64());
+    eprintln!("{} {:>9.3} {text}", rwsm_runtime::log::timestamp(), START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64());
 }
 
 /// What vm.toml says.
@@ -185,7 +185,7 @@ fn run(s: &Settings, renderer: Option<rwsm_gpu::render::Renderer>, ssh: Option<&
     for (block, disk) in &blocks { block.end(); disk.close().map_err(|e| format!("the disk can't be written: {e}"))?; }
     for f in &flash { f.save(); }
     stats::show();
-    if end == End::Reset && s.trial.is_some() { show_panic(&m.ram); return Ok(End::Off); }
+    if end == End::Reset { show_panic(&m.ram); if s.trial.is_some() { return Ok(End::Off); } }
     // The devices and the machine hold each other.
     m.ports.clear();
     m.memory.clear();

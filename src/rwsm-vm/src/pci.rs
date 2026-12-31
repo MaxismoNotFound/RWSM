@@ -29,7 +29,7 @@ pub struct Function {
     machine: Weak<Machine>,
     config: Mutex<Config>,
     bars: [Option<Bar>; 6],
-    registers: Option<Arc<dyn Device>>,
+    pub registers: Option<Arc<dyn Device>>,
     msix: Option<(u8, Arc<Msix>)>,
     firmware_only: AtomicBool,
 }

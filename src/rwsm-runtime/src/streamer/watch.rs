@@ -3,7 +3,7 @@
 use super::*;
 use crate::log::{self, Level};
 use crate::password::AutoLogin;
-use crate::{child, password, qmp, screens, ssh, storage};
+use crate::{child, password, qmp, runtime, screens, ssh, storage};
 use std::io::Write;
 use std::process::Stdio;
 use std::sync::mpsc::RecvTimeoutError;
@@ -45,12 +45,21 @@ fn parse(list: &str) -> Vec<Win> {
     }).enumerate().map(|(z, w)| Win { z: z as i32, ..w }).collect()
 }
 
+/// The reporter's script. In desktop mode macOS keeps the wallpaper that the user chose.
+fn script(desktop_mode: bool) -> String { format!("var desktopMode = {desktop_mode};\n{REPORTER}") }
+
+/// When macOS goes silent: what its processes are doing, and the latest crash reports. Each part is short and ends by itself, because some may hang.
+const SILENT: &str = r#"for P in WindowServer WallpaperAgent Dock osascript; do for I in $(pgrep -x $P | head -n 2); do echo "== $P: $(ps -o pid=,stat=,etime=,time= -p $I)"; sudo -n sample $I 1 -mayDie 2>/dev/null | head -c 60000; done; done
+for F in $(sudo -n find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -type f -mmin -30 2>/dev/null | tail -n 5); do echo "== $F"; sudo -n head -c 20000 "$F"; done; true"#;
+
 impl Streamer {
-    fn at_desktop(&self) -> bool {
+    /// None: macOS doesn't answer, so nobody knows.
+    fn at_desktop(&self) -> Option<bool> {
         // Never while setup owns macOS: this would compete with its first sign-in.
-        if paths::setup_running(&self.root) || !paths::config(&self.root, "runtime-ready.json").exists() { return false; }
+        if paths::setup_running(&self.root) || !paths::config(&self.root, "runtime-ready.json").exists() { return Some(false); }
         self.setup_known.store(false, Relaxed);
-        let Some((0, state)) = ssh::exec(&self.root, PROBE, Duration::from_secs(15)) else { return false };
+        if crate::vm::launch::pid(&self.root, crate::runtime::VM) == 0 { return Some(false); }
+        let Some((0, state)) = ssh::exec(&self.root, PROBE, Duration::from_secs(15)) else { return None };
         match state.trim().split_once(' ') {
             Some(("UAU", rest)) => if let Some((Ok(pid), Some(age))) = rest.trim().split_once(' ').map(|(p, t)| (p.parse(), elapsed_seconds(t))) {
                 if age >= 30 && self.updater_ended.swap(pid, Relaxed) != pid {
@@ -59,9 +68,9 @@ impl Streamer {
                 }
             },
             Some(("LOGIN", age)) => self.sign_in_again(elapsed_seconds(age).unwrap_or(0)),
-            _ => return state.trim() == "READY",
+            _ => return Some(state.trim() == "READY"),
         }
-        false
+        Some(false)
     }
 
     /// macOS stays at its login window after its session ends (a logout): it signs in by itself only when it
@@ -86,17 +95,21 @@ impl Streamer {
 
     pub(super) fn watch_loop(&self) {
         while self.running() {
-            if !self.at_desktop() { std::thread::park_timeout(Duration::from_secs(2)); continue; }
-            // The reporter asks to be replaced now and then: the windows stay meanwhile.
-            while self.report() {}
-            self.watching.store(false, Relaxed);
-            self.setup_known.store(false, Relaxed);
-            self.setup_active.store(false, Relaxed);
-            // macOS is paused, stopped or starting.
-            self.apply(None);
-            std::thread::park_timeout(Duration::from_secs(3));
+            let there = self.at_desktop();
+            if there == Some(true) {
+                // The reporter asks to be replaced now and then: the windows stay meanwhile.
+                while self.report() {}
+                self.watching.store(false, Relaxed);
+                self.setup_known.store(false, Relaxed);
+                self.setup_active.store(false, Relaxed);
+            } else { self.without_list(there); }
+            std::thread::park_timeout(Duration::from_secs(2));
         }
+        self.apply(None);
     }
+
+    /// There is no list of windows. They only go when macOS has stopped or signed out for sure: until it answers again they stay with their last picture.
+    fn without_list(&self, at_desktop: Option<bool>) { if at_desktop == Some(false) { self.apply(None); } }
 
     /// Runs one reporter. True when it wants a new one to go on.
     fn report(&self) -> bool {
@@ -104,7 +117,7 @@ impl Streamer {
         let Some(mut command) = ssh::session(&self.root) else { return false };
         command.arg("test \"$(stat -f %Su /dev/console)\" = rwsm && exec osascript -l JavaScript -");
         let Ok(mut reporter) = child::spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())) else { return false };
-        let _ = reporter.stdin.take().unwrap().write_all(REPORTER.as_bytes());
+        let _ = reporter.stdin.take().unwrap().write_all(script(self.desktop_mode()).as_bytes());
         let lines = guest::lines(reporter.stdout.take().unwrap());
         *lock(&self.reporter) = Some(reporter);
         let (mut handover, mut reporting, mut list) = (false, false, String::new());
@@ -116,9 +129,15 @@ impl Streamer {
                     handover |= line == "R";
                     self.reported(&line, &mut list);
                 }
-                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => { handover |= self.new_reporter.swap(false, Relaxed); break }
                 Err(RecvTimeoutError::Timeout) => {
                     log::both(&self.root, LOG, Level::Warn, "windows", "Window reporter stopped responding; reconnecting without restarting macOS\n");
+                    self.background(|s| {
+                        // RWSM pauses macOS itself when no app is open.
+                        if runtime::Runtime::new(&s.root).status().state == runtime::State::Paused { return; }
+                        let what = ssh::exec(&s.root, SILENT, Duration::from_secs(60)).map_or("macOS doesn't answer over SSH either".into(), |(_, out)| out);
+                        log::append(&s.root, "macos-silent.log", &format!("The list of windows stopped.\n{what}\n"));
+                    });
                     break;
                 }
             }
@@ -366,7 +385,9 @@ mod tests {
         s.apply(Some(""));
         assert_eq!(count(), 0);
         s.apply(Some(one));
-        s.apply(None);
+        s.without_list(None);
+        assert_eq!(count(), 1);   // macOS doesn't answer: its windows stay
+        s.without_list(Some(false));
         assert_eq!(count(), 0);
         // A new order that comes right after a switch made on Windows waits, and isn't forgotten.
         let two = |a, b| format!("{a}|100|0|10|60|800|600|App|a.b|0;{b}|200|0|20|70|800|600|Other|c.d|0");

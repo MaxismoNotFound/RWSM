@@ -46,13 +46,16 @@ impl Task {
 
     /// A copy of this range.
     pub fn read(&self, ram: &Ram, address: u64, len: u64) -> Option<Vec<u8>> {
-        let mut bytes = Vec::new();
-        for (at, n) in self.parts(ram, address, len, false)? {
-            let start = bytes.len();
-            bytes.resize(start + n as usize, 0);
-            ram.read(at, &mut bytes[start..]);
-        }
-        Some(bytes)
+        // The length can be nonsense.
+        if len > ram.low() + ram.high() { return None; }
+        let mut bytes = vec![0; len as usize];
+        self.copy(ram, address, &mut bytes).then_some(bytes)
+    }
+    /// The same into memory that is there. False: some of it isn't mapped.
+    pub fn copy(&self, ram: &Ram, address: u64, to: &mut [u8]) -> bool {
+        let Some(parts) = self.parts(ram, address, to.len() as u64, false) else { return false };
+        let mut rest = to;
+        parts.into_iter().all(|(at, n)| { let (now, later) = std::mem::take(&mut rest).split_at_mut(n as usize); rest = later; ram.read(at, now) })
     }
 
     /// Writes all of it or, where the GPU may not write, nothing. False: nothing.

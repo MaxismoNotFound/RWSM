@@ -12,10 +12,10 @@ const PAGE: usize = 4096;
 const SIZE: usize = 64 << 20;
 macro_rules! shader { ($n:literal) => { include_bytes!(concat!("shaders/", $n, ".metallib")) } }
 
-/// A Mac with flat memory: a task's address is the place in it.
-struct Fake { base: *mut u8, next: Cell<usize>, objects: RefCell<HashMap<(u32, u32), Object>>, fixed: RefCell<Vec<usize>>, last: Cell<u32> }
+/// A Mac with flat memory: a task's address is the place in it. `scattered`: it says that its memory lies in many small parts. `windows`: what was mapped.
+struct Fake { scattered: bool, windows: RefCell<Vec<usize>>, base: *mut u8, next: Cell<usize>, objects: RefCell<HashMap<(u32, u32), Object>>, fixed: RefCell<Vec<usize>>, last: Cell<u32> }
 impl Fake {
-    fn new() -> Fake { Fake { base: unsafe { std::alloc::alloc_zeroed(std::alloc::Layout::from_size_align(SIZE, PAGE).unwrap()) }, next: Cell::new(PAGE), objects: Default::default(), fixed: Default::default(), last: Cell::new(0) } }
+    fn new(scattered: bool) -> Fake { Fake { scattered, windows: Default::default(), base: unsafe { std::alloc::alloc_zeroed(std::alloc::Layout::from_size_align(SIZE, PAGE).unwrap()) }, next: Cell::new(PAGE), objects: Default::default(), fixed: Default::default(), last: Cell::new(0) } }
     fn room(&self, len: usize) -> usize { let at = self.next.get(); self.next.set(at + len.next_multiple_of(PAGE).max(PAGE)); assert!(self.next.get() <= SIZE); at }
     fn put(&self, at: usize, b: &[u8]) { assert!(at + b.len() <= SIZE); unsafe { std::ptr::copy_nonoverlapping(b.as_ptr(), self.base.add(at), b.len()); } }
     fn get(&self, at: usize, len: usize) -> Vec<u8> { assert!(at + len <= SIZE); unsafe { std::slice::from_raw_parts(self.base.add(at), len) }.to_vec() }
@@ -72,7 +72,12 @@ impl Mac for Fake {
     fn list(&self, task: u32) -> Vec<(u32, u64)> { (0..=self.last.get()).map(|n| self.objects.borrow().get(&(task, n)).map_or((0, 0), |o| (o.kind as u32 | (o.about.len() as u32) << 8, n as u64))).collect() }
     fn object(&self, task: u32, n: u32) -> Option<Object> { self.objects.borrow().get(&(task, n)).cloned() }
     fn read(&self, _: u32, at: u64, len: u64) -> Option<Vec<u8>> { (at.checked_add(len)? <= SIZE as u64).then(|| self.get(at as usize, len as usize)) }
-    fn window(&self, _: u32, at: u64, len: u64) -> Option<Window> { (len > 0 && at % 4096 == 0 && len % 4096 == 0 && at.checked_add(len)? <= SIZE as u64).then(|| Window { at: unsafe { self.base.add(at as usize) }, len, writable: !self.fixed.borrow().contains(&(at as usize)), keep: Box::new(()) }) }
+    fn parts(&self, _: u32, at: u64, len: u64) -> Option<Vec<(u64, u64)>> {
+        if at.checked_add(len)? > SIZE as u64 || self.fixed.borrow().contains(&(at as usize)) { return None; }
+        let each = if self.scattered { 52 } else { len.max(1) };
+        Some((0..len.div_ceil(each)).map(|n| (at + n * each, each.min(len - n * each))).collect())
+    }
+    fn window(&self, _: u32, at: u64, len: u64) -> Option<Window> { self.windows.borrow_mut().push(at as usize); (len > 0 && at % 4096 == 0 && len % 4096 == 0 && at.checked_add(len)? <= SIZE as u64).then(|| Window { at: unsafe { self.base.add(at as usize) }, len, writable: !self.fixed.borrow().contains(&(at as usize)), keep: Box::new(()) }) }
 }
 
 /// Commands of a pass.
@@ -93,18 +98,19 @@ impl Pass {
 
 struct Lab { mac: Fake, r: Renderer, log: Arc<Mutex<Vec<String>>> }
 impl Lab {
-    fn new(v: &Arc<Vulkan>) -> Lab { let log = Arc::new(Mutex::new(vec![])); let l = log.clone(); Lab { mac: Fake::new(), r: Renderer::new(v.clone(), None, Box::new(move |t| l.lock().unwrap().push(t.into()))).unwrap(), log } }
+    fn new(v: &Arc<Vulkan>, scattered: bool) -> Lab { let log = Arc::new(Mutex::new(vec![])); let l = log.clone(); Lab { mac: Fake::new(scattered), r: Renderer::new(v.clone(), None, Box::new(move |t| l.lock().unwrap().push(t.into()))).unwrap(), log } }
     fn order(&self, task: u32, changed: &[u32], passes: &[Pass]) -> Vec<u32> {
         let mut w = vec![task, changed.len() as u32, passes.len() as u32];
         for &c in changed { w.extend([c, 1, 0, 0, 0, 0]); }
         for p in passes { let mut p = p.0.clone(); p[0] = p.len() as u32 * 4; let at = self.mac.room(p.len() * 4); self.mac.put(at, &bytes(&p)); w.extend([at as u32, 0, p.len() as u32 * 4, 0]); }
         w
     }
-    fn run(&mut self, task: u32, changed: &[u32], passes: &[Pass]) { let w = self.order(task, changed, passes); self.r.work(&self.mac, &Work::read(&w).unwrap()); self.r.ticket().wait(); }
+    fn run(&mut self, task: u32, changed: &[u32], passes: &[Pass]) { let w = self.order(task, changed, passes); self.r.work(&self.mac, &Work::read(&w).unwrap()); self.wait(); }
+    fn wait(&self) { self.r.ticket().wait(&|at, b| self.mac.put(at as usize, b)); }
     /// Nothing was refused and Vulkan has nothing to say.
     fn fine(&self) { assert_eq!(*self.log.lock().unwrap(), [""; 0]); quiet(); }
     /// What the GPU drew, in the Mac's memory.
-    fn show(&mut self, n: u32) { self.r.show(&self.mac, 1, &[n]); self.r.ticket().wait(); }
+    fn show(&mut self, n: u32) { self.r.show(&self.mac, 1, &[n]); self.wait(); }
 }
 #[track_caller]
 fn quiet() { let m = std::mem::take(&mut *MISTAKES.lock().unwrap()); assert!(m.is_empty(), "{}", m[..m.len().min(5)].join("\n\n")); }
@@ -115,9 +121,12 @@ fn each(what: impl Fn(&mut Lab)) {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     MISTAKES.lock().unwrap().clear();
     if std::env::var_os("RWSM_VULKAN_CHECK").is_none() { std::env::set_var("RWSM_VULKAN_CHECK", "1"); }
-    let (all, why) = Vulkan::all();
-    for w in why { println!("{w}"); }
-    for v in all { eprintln!("  {}", v.name); what(&mut Lab::new(&v)); }
+    // A renderer needs a device of its own.
+    for scattered in [false, true] {
+        let (all, why) = Vulkan::all();
+        for w in why { println!("{w}"); }
+        for v in all { eprintln!("  {}, scattered: {scattered}", v.name); what(&mut Lab::new(&v, scattered)); }
+    }
     quiet();
 }
 
@@ -308,7 +317,7 @@ fn renews_managed_buffers() {
         }
         l.run(1, &[], &[copy(from, into)]);
         assert_eq!(l.mac.get(back, PAGE), [0; PAGE]);
-        l.r.work(&l.mac, &Work { task: 1, uses: vec![Use { object: into, changed: false, written: false, wanted: true }], pieces: vec![] }); l.r.ticket().wait();
+        l.r.work(&l.mac, &Work { task: 1, uses: vec![Use { object: into, changed: false, written: false, wanted: true }], pieces: vec![] }); l.wait();
         assert_eq!(l.mac.get(back, PAGE), [2; PAGE]);
         l.fine();
     });
@@ -390,7 +399,7 @@ fn draws_into_planes() {
         let (bright, colours) = (part(0, flat(10, 1, 8, 8)), part(1, flat(30, 2, 4, 4)));
         let fill = |t, c: [f64; 4]| Pass::draw(&[(0, t, 0, 2, 1, c)], None, 0);
         l.run(1, &[], &[fill(bright, [1.0, 0.0, 0.0, 1.0]), fill(colours, [0.2, 0.4, 0.0, 1.0])]);
-        l.r.show(&l.mac, 0, &[picture]); l.r.ticket().wait();
+        l.r.show(&l.mac, 0, &[picture]); l.wait();
         assert_eq!((l.mac.get(at, 9), l.mac.get(at + 7 * 64, 8)), (vec![255, 255, 255, 255, 255, 255, 255, 255, 7], vec![255; 8]));
         assert_eq!((l.mac.get(at + 1024, 9), l.mac.get(at + 1024 + 3 * 128, 2)), (vec![51, 102, 51, 102, 51, 102, 51, 102, 7], vec![51, 102]));
         l.fine();
@@ -446,7 +455,7 @@ fn uses_a_corner_of_a_picture() {
         l.run(1, &[], &[fill(whole, [1.0, 0.0, 0.0, 1.0]), copy(corner, 8, 4)]);
         assert_eq!(l.mac.get(tt, 4), red);
         l.run(1, &[], &[fill(corner, [0.0, 0.0, 1.0, 1.0])]);
-        l.r.show(&l.mac, 0, &[picture]); l.r.ticket().wait();
+        l.r.show(&l.mac, 0, &[picture]); l.wait();
         assert_eq!((l.mac.get(at, 4), l.mac.get(at + 32, 4)), (blue.to_vec(), red.to_vec()));
         // Four pixels as one texel.
         let four = l.mac.add(5, &[&[picture, 0, 0xc, 0x38, 0][..], &flat(123, 16, 4, 16).record()].concat());
@@ -474,11 +483,11 @@ fn shares_pictures() {
         let copy = Pass::new(2).add(0x12e, &w);
         l.run(2, &[two], &[copy.clone()]);
         assert_eq!(l.mac.get(tt + 64, 4), [0, 51, 255, 255]);
-        l.r.show(&l.mac, 0, &[picture]); l.r.ticket().wait();
+        l.r.show(&l.mac, 0, &[picture]); l.wait();
         assert_eq!((l.mac.get(at + 64, 4), l.mac.get(at + 60, 4)), (vec![0, 51, 255, 255], vec![0; 4]));
         // The same picture for the screen, whose lines have no room after them.
         let frame = l.mac.room(4096);
-        assert!(l.r.screen(&l.mac, picture, l.mac.window(0, frame as u64, 4096).unwrap())); l.r.ticket().wait();
+        assert!(l.r.screen(&l.mac, picture, l.mac.window(0, frame as u64, 4096).unwrap())); l.wait();
         assert_eq!((l.mac.get(frame, 4), l.mac.get(frame + 16 * 15 * 4 - 4, 4), l.mac.get(frame + 16 * 15 * 4, 4)), (vec![0, 51, 255, 255], vec![0, 51, 255, 255], vec![0; 4]));
         l.r.unmapped(0, at as u64, 4096);
         l.mac.put(at, &[9; 1024]);
@@ -490,10 +499,42 @@ fn shares_pictures() {
         let (own, ot) = l.mac.texture(flat(70, 4, 8, 8));
         l.run(1, &[], &[Pass::draw(&[(0, own, 0, 2, 1, [0.2, 0.0, 1.0, 1.0])], None, 0)]);
         assert_eq!(l.mac.get(ot, 4), [0; 4]);
-        l.r.work(&l.mac, &Work { task: 1, uses: vec![Use { object: own, changed: false, written: false, wanted: true }], pieces: vec![] }); l.r.ticket().wait();
+        l.r.work(&l.mac, &Work { task: 1, uses: vec![Use { object: own, changed: false, written: false, wanted: true }], pieces: vec![] }); l.wait();
         assert_eq!(l.mac.get(ot, 4), [51, 0, 255, 255]);
         l.fine();
     });
+}
+
+/// Mapping thousands of pages one by one took up to 37 s when Windows had little memory left, and macOS's whole screen stood still. So pictures in many parts are copied, and only their own bytes go back.
+#[test]
+fn copies_scattered_pictures() {
+    // A small and a large one.
+    for (w, h, line) in [(15, 16, 64), (700, 700, 2816)] { each(|l| {
+        let m = &l.mac;
+        let len = (h as usize * line).next_multiple_of(PAGE);
+        let at = m.room(len);
+        let picture = m.add_to(0, 4, &[len as u32, 0, (at / PAGE) as u32, 0x42475241, 1, 0, w, h, line as u32]);
+        let part = |w: u32, h: u32| m.add(5, &[&[picture, 0, 0xc, 0x38, 0][..], &Tex { ..flat(80, 4, w, h) }.record()].concat());
+        let (whole, corner) = (part(w, h), part(8, 4));
+        let (to, tt) = m.buffer(&[0; 4096]);
+        let wide = w as usize;
+        let beside = at + wide * 4;
+        m.put(beside + line, &[9; 4]);
+        l.mac.windows.borrow_mut().clear();
+        l.run(1, &[], &[Pass::draw(&[(0, whole, 0, 2, 1, [1.0, 0.0, 0.0, 1.0])], None, 0)]);
+        l.r.show(&l.mac, 0, &[picture]);
+        // The next work sees it before it is in the Mac's memory, and what the Mac writes beside it stays.
+        let mut c = vec![corner, to, 0, 0, 0, 0, 0, 0, 8, 0, 4, 0, 1, 0]; c.extend([0, 0, 64, 0, 0, 0, 0, 0]);
+        let w = l.order(1, &[], &[Pass::new(2).add(0x12e, &c)]);
+        l.r.work(&l.mac, &Work::read(&w).unwrap());
+        l.mac.put(beside, &[7; 4]);
+        l.wait();
+        let red = [0, 0, 255, 255];
+        assert_eq!((l.mac.get(tt, 4), l.mac.get(beside + line - 4, 4), l.mac.get(beside, 4), l.mac.get(beside + line, 4)), (red.to_vec(), red.to_vec(), vec![7; 4], vec![9; 4]));
+        for y in 0..h as usize { assert_eq!(l.mac.get(at + y * line, wide * 4), red.repeat(wide), "line {y}"); }
+        if l.mac.scattered { assert!(!l.mac.windows.borrow().contains(&at), "the picture was mapped"); }
+        l.fine();
+    }); }
 }
 
 /// macOS or a program in it can send anything. Each word of real orders is replaced by numbers that hurt.
@@ -555,7 +596,7 @@ fn comes_back_after_the_gpu_was_lost() {
         let pass = [Pass::draw(&[(0, t, 0, 2, 1, [1.0; 4])], None, 0)];
         l.run(1, &[], &pass);
         l.r.vulkan.lost.store(true, Relaxed);
-        l.r.ticket().wait();   // doesn't hang
+        l.wait();   // doesn't hang
         l.run(1, &[], &pass);
         l.show(t);
         assert_eq!(l.mac.get(at, 4), [255; 4]);
