@@ -487,7 +487,7 @@ fn shares_pictures() {
         assert_eq!((l.mac.get(at + 64, 4), l.mac.get(at + 60, 4)), (vec![0, 51, 255, 255], vec![0; 4]));
         // The same picture for the screen, whose lines have no room after them.
         let frame = l.mac.room(4096);
-        assert!(l.r.screen(&l.mac, picture, l.mac.window(0, frame as u64, 4096).unwrap())); l.wait();
+        assert!(l.r.screen(&l.mac, picture, l.mac.window(0, frame as u64, 4096).unwrap()).is_some()); l.wait();
         assert_eq!((l.mac.get(frame, 4), l.mac.get(frame + 16 * 15 * 4 - 4, 4), l.mac.get(frame + 16 * 15 * 4, 4)), (vec![0, 51, 255, 255], vec![0, 51, 255, 255], vec![0; 4]));
         l.r.unmapped(0, at as u64, 4096);
         l.mac.put(at, &[9; 1024]);

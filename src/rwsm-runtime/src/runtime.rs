@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::Duration;
+use windows_sys::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
 use windows_sys::Win32::System::ProcessStatus::*;
 use windows_sys::Win32::System::Threading::*;
@@ -48,14 +49,32 @@ pub struct Status { pub state: State, pub pid: u32, pub working_set_mb: u64, pub
 
 pub struct Runtime { root: PathBuf, vm_dir: PathBuf, one: Mutex<()> }
 
-/// The size of Windows' main screen in pixels.
-pub fn screen_size() -> (u32, u32) {
+/// Windows' main screen as it is set now.
+fn screen_mode() -> DEVMODEW {
     unsafe {
         let mut mode: DEVMODEW = std::mem::zeroed();
         mode.dmSize = size_of::<DEVMODEW>() as u16;
         EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut mode);
-        (mode.dmPelsWidth, mode.dmPelsHeight)
+        mode
     }
+}
+
+/// The size of Windows' main screen in pixels.
+pub fn screen_size() -> (u32, u32) { let mode = screen_mode(); (mode.dmPelsWidth, mode.dmPelsHeight) }
+
+/// How many pictures a second Windows' main screen shows.
+fn screen_rate() -> u32 {
+    let mut timing: DWM_TIMING_INFO = unsafe { std::mem::zeroed() };
+    timing.cbSize = size_of::<DWM_TIMING_INFO>() as u32;
+    unsafe { DwmGetCompositionTimingInfo(std::ptr::null_mut(), &mut timing); }
+    let exact = timing.rateRefresh;
+    whole_rate(screen_mode().dmDisplayFrequency, exact.uiNumerator as f64 / exact.uiDenominator as f64)
+}
+
+/// `mode`: the screen's rate without its fraction, so 179 for a screen of 180 Hz; 0 and 1 mean that it is unknown. `exact`: the rate at which Windows draws, which can be another screen's.
+fn whole_rate(mode: u32, exact: f64) -> u32 {
+    let near = exact.round();
+    if mode < 2 { 60 } else if (near - mode as f64).abs() <= 1.0 { near as u32 } else { mode }
 }
 
 /// This PC's screen, "<width>x<height>", when macOS can have that size.
@@ -157,6 +176,8 @@ impl Runtime {
         if self.follows_windows_screen() {
             if let Some(size) = windows_screen() { self.save_resolution(&size).map_err(|_| "RWSM couldn't apply this PC's screen size to macOS.")?; }
         }
+        let rate = screen_rate();
+        let _ = self.change(&format!("{rate} Hz"), |t| t.set("display", "refresh_rate", rate as i64));   // without it macOS has 60 Hz
         self.apply_profile();
         self.ensure_free_ssh_port();
         let Err(out) = launch::start(&self.root, VM) else { return Ok(()) };
@@ -350,6 +371,12 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounds_the_screens_rate() {
+        assert_eq!([(179, 180.05), (59, 59.94), (60, 60.0), (143, 180.05), (144, f64::NAN), (1, 180.0)].map(|(mode, exact)| whole_rate(mode, exact)), [180, 60, 60, 143, 144, 60]);
+        assert!(screen_rate() >= 24);
+    }
 
     #[test]
     fn reads_the_vms_settings() {

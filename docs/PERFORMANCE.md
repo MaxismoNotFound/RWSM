@@ -15,6 +15,13 @@ macOS filled all of it before it swapped, and 15 apps with 12 web pages open did
 Leave enough memory and CPU resources for Windows. Large projects and multiple
 simulator devices may need more. SSD storage is recommended.
 
+## Refresh rate
+
+With graphics acceleration, macOS runs at the refresh rate of Windows' main display, read each time
+macOS starts. On a 180 Hz display, a moving test picture was shown 180 times a second in Mac mode. More pictures also
+cost more: while something moves on its screen, macOS leaves its programs 10 to 25 % less of the
+graphics card than at 60 Hz. A lower rate in Windows lowers it in macOS too, from its next start.
+
 ## Graphics beside a game
 
 macOS shares the graphics card with Windows' programs. A game that keeps the card

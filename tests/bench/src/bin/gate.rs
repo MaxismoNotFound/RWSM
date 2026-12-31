@@ -7,7 +7,8 @@
 //!   gate parts    pause, the shared screen, sound and the notice about zeros, with RWSM's own engine; about a minute
 //!   gate usb      a USB stick that comes, goes while macOS is still busy with it and survives a restart, with RWSM's own engine
 //!   gate windows  Calculator as a Windows window over the shared screen: keys to pictures, a pause
-//!   gate keys     a key in TextEdit to its pixels on the shared screen, as baseline.rs measures it with QEMU
+//!   gate keys [n]  n keys (100) in TextEdit to their pixels on the shared screen, as baseline.rs measures it with QEMU
+//!   gate rate <moving | scroll | mission>  how many pictures a second reach the macOS window in Mac mode, for a moving test picture (macbench of guest/build.sh, in macOS's /tmp), scrolling in Safari, or Mission Control
 //!   gate wallpaper <n>     changes macOS's wallpaper n times (50) while apps are open and looks for anything that stands still for over 1 s
 //!   gate pause <seconds>   a long pause: macOS, its clock and its network afterwards
 //!   gate setup    installs macOS, or carries on with an installation that was interrupted
@@ -191,7 +192,7 @@ fn usb(vm: &Runtime, root: &Path) {
     println!("PASSED");
 }
 
-fn keys(vm: &Runtime, root: &Path) {
+fn keys(vm: &Runtime, root: &Path, count: u64) {
     let ask = |command: &str| ssh::exec(root, command, seconds(30)).expect("ssh");
     if vm.pid() == 0 { started(vm, root); }
     ask("echo > /tmp/keys.txt; open -a TextEdit /tmp/keys.txt");
@@ -201,15 +202,16 @@ fn keys(vm: &Runtime, root: &Path) {
     let frames = Frames::open(vm.pid()).expect("the shared screen");
     let (size, mut picture) = (frames.size(), Vec::new());
     follow(&frames, &mut picture, seconds(1));
-    let (mut times, mut missed) = (Vec::new(), 0);
-    for i in 0..100u64 {
+    let (mut times, mut copies, mut missed) = (Vec::new(), Vec::new(), 0);
+    for i in 0..count {
         while frames.copy(size, &mut picture).is_some() {}
         let start = Instant::now();
         key("a", true);
         let seen = loop {
             frames.ask();
             frames.wait(Duration::from_millis(20));
-            if frames.copy(size, &mut picture).is_some() { break true; }
+            let begun = Instant::now();
+            if frames.copy(size, &mut picture).is_some() { copies.push(begun.elapsed().as_secs_f64() * 1e3); break true; }
             if start.elapsed() > Duration::from_millis(300) { break false; }
         };
         if seen { times.push(start.elapsed().as_secs_f64() * 1e3); } else { missed += 1; print!("{i} "); }
@@ -219,7 +221,7 @@ fn keys(vm: &Runtime, root: &Path) {
     save(&frames, &picture);   // a notification over the text also leaves keys unanswered
     times.sort_by(f64::total_cmp);
     let at = |p: usize| times[(times.len() - 1) * p / 100];
-    println!("key to pixel: median {:.1} ms, 5 % {:.1}, 95 % {:.1}, unanswered {missed}", at(50), at(5), at(95));
+    println!("key to pixel: median {:.1} ms, 5 % {:.1}, 95 % {:.1}, unanswered {missed}; the picture's copy took {:.1} of it", at(50), at(5), at(95), { copies.sort_by(f64::total_cmp); copies[copies.len() / 2] });
     key("spc", true);
     sleep(seconds(1));
     let held = follow(&frames, &mut picture, seconds(4));
@@ -227,7 +229,7 @@ fn keys(vm: &Runtime, root: &Path) {
     println!("a held key: {:.1} changes a second; macOS repeats every {} x 15 ms", held as f64 / 4.0, ask("defaults read -g KeyRepeat 2>/dev/null || echo 6").1.trim());
     for (name, down) in [("meta_l", true), ("s", true), ("s", false), ("meta_l", false)] { key(name, down); }
     sleep(seconds(2));
-    println!("{} of 100 letters arrived", ask("tr -cd a < /tmp/keys.txt | wc -c").1.trim());
+    println!("{} of {count} letters arrived", ask("tr -cd a < /tmp/keys.txt | wc -c").1.trim());
     ask("pkill -9 -x TextEdit; rm -f /tmp/keys.txt");
 }
 
@@ -342,6 +344,20 @@ fn pause(vm: &Runtime, root: &Path, time: Duration) {
     println!("same start of macOS: {}", boot.split("usec").next() == ask("sysctl -n kern.boottime | cut -d, -f1").1.split("usec").next());
 }
 
+/// Puts this program's windows in front of all others: Windows takes only about two pictures a second from a window that nobody can see.
+fn on_top() {
+    use windows_sys::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+    unsafe extern "system" fn each(window: HWND, _: isize) -> i32 {
+        let mut id = 0;
+        unsafe {
+            GetWindowThreadProcessId(window, &mut id);
+            if id == std::process::id() && IsWindowVisible(window) != 0 { SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+        }
+        1
+    }
+    unsafe { EnumWindows(Some(each), 0); }
+}
+
 fn windows(vm: &Arc<Runtime>, root: &Path) {
     let start = Instant::now();
     if vm.pid() == 0 { vm.ensure_running().expect("start"); }
@@ -364,13 +380,14 @@ fn windows(vm: &Arc<Runtime>, root: &Path) {
             streamer.key(id, key, true, false);
             let time = wait("a picture after a key", 5, &|| frames() != before);
             streamer.key(id, key, false, false);
-            sleep(Duration::from_millis(83));
+            sleep(Duration::from_millis(70 + n as u64 * 37 % 29));   // 83 ms is 5 pictures at 60 Hz: every key then came at the same point of a picture
             time
         }).collect();
         times.sort_by(f64::total_cmp);
         println!("key to picture: median {:.1} ms, 5 % {:.1}, 95 % {:.1}, longest {:.1}", times[count / 2], times[count / 20], times[count * 19 / 20], times[count - 1]);
     };
     streamer.focus(id);
+    on_top();
     type_keys(100);
     println!("{}", streamer.status_json());
     assert_eq!(streamer.status_json()["transport"], "memory");
@@ -386,6 +403,7 @@ fn windows(vm: &Arc<Runtime>, root: &Path) {
     wait("the window after the pause", 30, &|| streamer.watching() && find().is_some());
     sleep(seconds(2));
     streamer.focus(id);   // with several windows open, another one can be in front after the pause
+    on_top();
     type_keys(20);
     let _ = ssh::exec(root, "pkill -x Calculator", seconds(10));
     println!("closed after {:.0} ms", wait("no window", 20, &|| find().is_none()));
@@ -403,6 +421,48 @@ fn windows(vm: &Arc<Runtime>, root: &Path) {
     streamer.stop();
     compositor.stop();
     println!("PASSED");
+}
+
+fn rate(vm: &Arc<Runtime>, root: &Path, what: &str) {
+    let ask = |command: &str| ssh::exec(root, command, seconds(30)).expect("ssh").1;
+    if vm.pid() == 0 { vm.ensure_running().expect("start"); }
+    let compositor = Arc::new(Compositor::new());
+    let streamer = Streamer::new(root.into(), compositor.clone());
+    compositor.start(streamer.clone()).expect("compositor");
+    streamer.start();
+    streamer.set_desktop_mode(true);
+    let start = Instant::now();
+    while !streamer.desktop_ready() || streamer.windows_json().as_array().unwrap().is_empty() { assert!(start.elapsed() < seconds(120), "no desktop"); sleep(seconds(1) / 10); }
+    let id = 1 << 40 | 0xffff_ff02u64;   // the desktop's window, as in the streamer
+    match what {
+        "scroll" => { ask("(echo '<body style=\"font:16px Times\">'; for i in $(seq 4000); do echo \"<p>$i The quick brown fox jumps over the lazy dog, $i times and once more.\"; done) > /tmp/rwsm-rate.html; open -a Safari /tmp/rwsm-rate.html"); sleep(seconds(5)); }
+        "mission" => { ask("open -a Safari; open -a TextEdit; open -a Calculator"); sleep(seconds(5)); }
+        _ => { println!("{}", ask("nohup /tmp/macbench moving 16 > /tmp/rwsm-rate 2>&1 < /dev/null & sleep 3; cat /tmp/rwsm-rate").trim()); }
+    }
+    on_top();
+    println!("macOS's display: {} Hz", ask(r#"osascript -l JavaScript -e 'ObjC.import("CoreGraphics"); ObjC.import("AppKit"); $.NSScreen.mainScreen.maximumFramesPerSecond'"#).trim());
+    let frames = || streamer.status_json()["frames"].as_u64().unwrap();
+    let time = seconds(8);
+    let (start, first, mut seen, mut last, mut gaps, mut turn) = (Instant::now(), frames(), frames(), Instant::now(), Vec::new(), 0);
+    while start.elapsed() < time {
+        let now = frames();
+        if now != seen { gaps.push(last.elapsed().as_secs_f64() * 1e3); (seen, last) = (now, Instant::now()); }
+        let due = start.elapsed().as_millis() as u64 / if what == "scroll" { 8 } else { 1000 };
+        if due > turn {
+            turn = due;
+            match what { "scroll" => streamer.scroll(id, 900, 600, 0.0, if turn / 200 % 2 == 0 { -1.0 } else { 1.0 }), "mission" => { ask("open -a 'Mission Control'"); } _ => {} }
+        }
+        sleep(Duration::from_millis(1) / 4);
+    }
+    let rate = (frames() - first) as f64 / start.elapsed().as_secs_f64();
+    if what == "mission" && turn % 2 == 1 { ask("open -a 'Mission Control'"); }
+    gaps.sort_by(f64::total_cmp);
+    let at = |p: usize| gaps.get(gaps.len().saturating_sub(1) * p / 100).copied().unwrap_or(0.0);
+    println!("{what}: {rate:.1} pictures a second in the macOS window; between two: median {:.1} ms, 95 % {:.1}, longest {:.1}", at(50), at(95), at(100));
+    ask("pkill -f 'macbench moving'; pkill -x Safari TextEdit Calculator; rm -f /tmp/rwsm-rate*");
+    streamer.set_desktop_mode(false);
+    streamer.stop();
+    compositor.stop();
 }
 
 fn main() {
@@ -436,9 +496,10 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("cycles") { return cycles(&vm, &root, std::env::args().nth(2).map_or(20, |n| n.parse().unwrap())); }
     if std::env::args().nth(1).as_deref() == Some("parts") { return parts(&vm, &root); }
     if std::env::args().nth(1).as_deref() == Some("usb") { return usb(&vm, &root); }
-    if std::env::args().nth(1).as_deref() == Some("keys") { return keys(&vm, &root); }
+    if std::env::args().nth(1).as_deref() == Some("keys") { return keys(&vm, &root, std::env::args().nth(2).map_or(100, |n| n.parse().unwrap())); }
     if std::env::args().nth(1).as_deref() == Some("wallpaper") { return wallpaper(&vm, &root, std::env::args().nth(2).map_or(50, |n| n.parse().unwrap())); }
     if std::env::args().nth(1).as_deref() == Some("pause") { return pause(&vm, &root, seconds(std::env::args().nth(2).unwrap().parse().unwrap())); }
+    if std::env::args().nth(1).as_deref() == Some("rate") { return rate(&vm, &root, &std::env::args().nth(2).unwrap_or("moving".into())); }
     if std::env::args().nth(1).as_deref() == Some("windows") { return windows(&vm, &root); }
     let real = |p: &Path| std::fs::canonicalize(p).unwrap();
     assert!(!vm.vm_dir().exists() || real(vm.vm_dir()).starts_with(real(&root)), "this VM is linked in from another folder: not a copy");

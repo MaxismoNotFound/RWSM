@@ -3,6 +3,8 @@
 //! Everything runs on one thread, in the order the commands come. Whatever doesn't fit costs one line in the log and that command.
 use crate::copy::region;
 use crate::pipeline::{self, Library, Sampling};
+use crate::times::{self, Stage};
+use crate::screen::{Changed, Screen};
 use crate::state::{Depth, Layout, Level, Object, Sampler, Texture, Thing, View};
 use crate::vulkan::{Buffer, Image, Vulkan, Where, Window, GENERAL};
 use crate::work::{name, Pass, Piece, Work};
@@ -102,7 +104,8 @@ struct Slot { object: Object, what: Kept, copied: bool, turn: u64 }
 pub struct Seen { pub pic: Arc<Pic>, pub format: u16, pub kind: u8, pub levels: (u32, u32), pub slices: (u32, u32) }
 
 /// What the GPU needs for one piece of work, until it is done with it.
-pub struct Frame { vulkan: Arc<Vulkan>, pool: vk::CommandPool, pub cmd: vk::CommandBuffer, sets: Vec<vk::DescriptorPool>, sets_used: usize, blocks: Vec<Buffer>, blocks_used: usize, at: u64, pub queries: vk::QueryPool, pub asked: u32, hold: HashMap<usize, Arc<dyn Any + Send + Sync>>, value: u64 }
+pub struct Frame { vulkan: Arc<Vulkan>, pool: vk::CommandPool, pub cmd: vk::CommandBuffer, sets: Vec<vk::DescriptorPool>, sets_used: usize, blocks: Vec<Buffer>, blocks_used: usize, at: u64, pub queries: vk::QueryPool, pub asked: u32, /// When the GPU began and ended, only while times are taken.
+    clock: vk::QueryPool, hold: HashMap<usize, Arc<dyn Any + Send + Sync>>, value: u64 }
 /// Memory for what a frame writes, in blocks of this size.
 const BLOCK: u64 = 1 << 20;
 pub const QUERIES: u32 = 512;
@@ -110,9 +113,10 @@ pub const QUERIES: u32 = 512;
 impl Frame {
     fn new(v: &Arc<Vulkan>) -> Result<Frame> { unsafe {
         let wrong = |e| v.wrong("a list of commands", e);
-        let mut f = Frame { vulkan: v.clone(), pool: v.dev.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(v.family), None).map_err(wrong)?, cmd: Default::default(), sets: vec![], sets_used: 0, blocks: vec![], blocks_used: 0, at: BLOCK, queries: Default::default(), asked: 0, hold: HashMap::new(), value: 0 };
+        let mut f = Frame { vulkan: v.clone(), pool: v.dev.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(v.family), None).map_err(wrong)?, cmd: Default::default(), sets: vec![], sets_used: 0, blocks: vec![], blocks_used: 0, at: BLOCK, queries: Default::default(), asked: 0, clock: Default::default(), hold: HashMap::new(), value: 0 };
         f.cmd = v.dev.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(f.pool).command_buffer_count(1)).map_err(wrong)?[0];
         f.queries = v.dev.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::OCCLUSION).query_count(QUERIES), None).map_err(wrong)?;
+        if times::on() { f.clock = v.dev.create_query_pool(&vk::QueryPoolCreateInfo::default().query_type(vk::QueryType::TIMESTAMP).query_count(2), None).map_err(wrong)?; }
         Ok(f)
     } }
     fn start(&mut self) -> Result<()> { unsafe {
@@ -121,8 +125,15 @@ impl Frame {
         (self.sets_used, self.blocks_used, self.at, self.asked) = (0, 0, BLOCK, 0);
         for s in &self.sets { let _ = v.dev.reset_descriptor_pool(*s, Default::default()); }
         v.dev.reset_query_pool(self.queries, 0, QUERIES);
-        v.dev.reset_command_pool(self.pool, Default::default()).and_then(|_| v.dev.begin_command_buffer(self.cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))).map_err(|e| v.wrong("a list of commands", e))
+        v.dev.reset_command_pool(self.pool, Default::default()).and_then(|_| v.dev.begin_command_buffer(self.cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))).map_err(|e| v.wrong("a list of commands", e))?;
+        if self.clock != vk::QueryPool::null() { v.dev.reset_query_pool(self.clock, 0, 2); v.dev.cmd_write_timestamp2(self.cmd, vk::PipelineStageFlags2::TOP_OF_PIPE, self.clock, 0); }
+        Ok(())
     } }
+    /// The GPU is done with it.
+    fn count(&self) {
+        let mut t = [0u64; 2];
+        if self.clock != vk::QueryPool::null() && unsafe { self.vulkan.dev.get_query_pool_results(self.clock, 0, &mut t, vk::QueryResultFlags::TYPE_64) }.is_ok() { times::add(Stage::Gpu, (t[1].saturating_sub(t[0]) as f64 * self.vulkan.limits.timestamp_period as f64) as u64); }
+    }
 
     /// Room for bytes that the GPU reads: buffer, offset. What needs more than a block gets its own buffer.
     pub fn put(&mut self, bytes: &[u8]) -> Result<(vk::Buffer, u64)> {
@@ -168,14 +179,14 @@ impl Frame {
     /// Keeps something until the GPU is done.
     pub fn hold<T: Any + Send + Sync>(&mut self, a: &Arc<T>) { self.hold.entry(Arc::as_ptr(a) as usize).or_insert_with(|| a.clone()); }
 }
-impl Drop for Frame { fn drop(&mut self) { unsafe { let d = &self.vulkan.dev; d.destroy_command_pool(self.pool, None); d.destroy_query_pool(self.queries, None); for s in &self.sets { d.destroy_descriptor_pool(*s, None); } } } }
+impl Drop for Frame { fn drop(&mut self) { unsafe { let d = &self.vulkan.dev; d.destroy_command_pool(self.pool, None); d.destroy_query_pool(self.queries, None); d.destroy_query_pool(self.clock, None); for s in &self.sets { d.destroy_descriptor_pool(*s, None); } } } }
 
 enum Job { Render(Arc<pipeline::Render>), Compute(Arc<pipeline::Compute>) }
 
 pub struct Renderer {
     pub vulkan: Arc<Vulkan>, folder: Option<PathBuf>, kept: HashMap<(u32, u32), Slot>, /** Shared pictures, one for each plane and size in which they are used. */ pictures: HashMap<u32, (Object, Vec<Arc<Pic>>)>, samplers: HashMap<Sampling, Arc<pipeline::Sampler>>, zeros: Arc<Buffer>,
     flying: VecDeque<Frame>, spare: Vec<Frame>, last: u64, turn: u64, open: HashMap<u32, crate::draw::Open>, lists: HashMap<u32, Vec<(u32, u64)>>, jobs: Sender<Job>, said: HashSet<String>, say: Box<dyn Fn(&str) + Send>, gone: Option<Instant>, /// Where the screen's picture goes.
-    screen: Option<(usize, Arc<Buffer>)>, /// What the GPU gives back and isn't in the Mac's memory yet.
+    screen: Option<Arc<Mutex<Screen>>>, /// What the GPU gives back and isn't in the Mac's memory yet.
     late: Lates,
 }
 
@@ -228,20 +239,22 @@ impl Renderer {
         self.turn += 1;
         let frame = match self.frame() { Ok(f) => f, Err(e) => return self.say(e) };
         let mut g = Go { v: self.vulkan.clone(), r: self, mac, f: frame, task, drawing: false, unsettled: true, query: None, asked: vec![], back: vec![], late: vec![] };
+        let start = times::start();
         what(&mut g);
         g.outside();
         // What the GPU wrote is there for the Mac when the ticket says that it's done.
         let see = [vk::MemoryBarrier2::default().src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS).src_access_mask(vk::AccessFlags2::MEMORY_WRITE).dst_stage_mask(vk::PipelineStageFlags2::HOST).dst_access_mask(vk::AccessFlags2::HOST_READ)];
         unsafe { g.v.dev.cmd_pipeline_barrier2(g.f.cmd, &vk::DependencyInfo::default().memory_barriers(&see)); }
         let (f, late) = (g.f, g.late);
+        times::end(Stage::Record, start);
         match self.submit(f) { Ok(()) => self.late.lock().unwrap().extend(late.into_iter().map(|l| Arc::new(Late { value: self.last, ..l }))), Err(e) => self.say(e) }
     }
 
     fn frame(&mut self) -> Result<Frame> {
         let done = unsafe { self.vulkan.dev.get_semaphore_counter_value(self.vulkan.done) }.map_err(|e| self.vulkan.wrong("the GPU", e))?;
-        while self.flying.front().is_some_and(|f| f.value <= done) { self.spare.extend(self.flying.pop_front()); }
+        while self.flying.front().is_some_and(|f| f.value <= done) { let f = self.flying.pop_front().unwrap(); f.count(); self.spare.push(f); }
         // Never too much ahead of the GPU.
-        if self.flying.len() >= 64 { let f = self.flying.pop_front().unwrap(); Ticket { vulkan: self.vulkan.clone(), value: f.value, late: Default::default() }.done(); self.spare.push(f); }
+        if self.flying.len() >= 64 { let f = self.flying.pop_front().unwrap(); Ticket { vulkan: self.vulkan.clone(), value: f.value, late: Default::default() }.done(); f.count(); self.spare.push(f); }
         for f in &mut self.spare { f.hold.clear(); }
         self.spare.truncate(16);
         let mut f = match self.spare.pop() { Some(f) => f, None => Frame::new(&self.vulkan)? };
@@ -250,11 +263,13 @@ impl Renderer {
     }
 
     fn submit(&mut self, mut f: Frame) -> Result<()> { unsafe {
-        let v = self.vulkan.clone();
+        let (v, start) = (self.vulkan.clone(), times::start());
+        if f.clock != vk::QueryPool::null() { v.dev.cmd_write_timestamp2(f.cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, f.clock, 1); }
         v.dev.end_command_buffer(f.cmd).map_err(|e| v.wrong("a list of commands", e))?;
         f.value = self.last + 1;
         let (lists, signals) = ([vk::CommandBufferSubmitInfo::default().command_buffer(f.cmd)], [vk::SemaphoreSubmitInfo::default().semaphore(v.done).value(f.value).stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)]);
         v.dev.queue_submit2(v.queue, &[vk::SubmitInfo2::default().command_buffer_infos(&lists).signal_semaphore_infos(&signals)], vk::Fence::null()).map_err(|e| v.wrong("work for the GPU", e))?;
+        times::end(Stage::Submit, start);
         self.last = f.value;
         self.flying.push_back(f);
         Ok(())
@@ -304,10 +319,10 @@ impl Renderer {
         self.go(mac, task, |g| for p in pics { match g.bring(&p, true) { Ok(()) => p.drawn.store(false, Relaxed), Err(e) => g.r.say(e) } });
     }
 
-    /// Copies a shared picture into this memory, line after line with 4 bytes per pixel (blue, green, red, any): the screen's. False: it can't. It is there when the ticket is done.
-    pub fn screen(&mut self, mac: &dyn Mac, number: u32, to: Window) -> bool {
-        let mut done = false;
-        self.go(mac, 0, |g| match g.screen(number, to) { Ok(()) => done = true, Err(e) => g.r.say(format!("the screen: {e}")) });
+    /// Copies a shared picture into this memory, line after line with 4 bytes per pixel (blue, green, red, any): the screen's. Gives the pages that change. None: it can't. It is there when the ticket is done.
+    pub fn screen(&mut self, mac: &dyn Mac, number: u32, to: Window) -> Option<Changed> {
+        let mut done = None;
+        self.go(mac, 0, |g| match g.screen(number, to) { Ok(c) => done = Some(c), Err(e) => g.r.say(format!("the screen: {e}")) });
         done
     }
 
@@ -331,6 +346,7 @@ impl Renderer {
 
     /// Looks for new pipelines, so that they are ready when they are needed. Their shaders are read now: macOS may take them away before the first use.
     pub fn look_ahead(&mut self, mac: &dyn Mac, task: u32) {
+        let start = times::start();
         let new = mac.list(task);
         let mut old = self.lists.remove(&task).unwrap_or_default();
         old.resize(new.len(), (0, 0));
@@ -344,6 +360,7 @@ impl Renderer {
             self.kept.insert((task, n as u32), Slot { object, what, copied: false, turn: 0 });
         }
         self.lists.insert(task, old);
+        times::end(Stage::Ahead, start);
     }
 
     fn pipeline(&mut self, mac: &dyn Mac, task: u32, object: &Object) -> Result<Kept> {
@@ -436,7 +453,9 @@ impl Go<'_> {
     pub fn kept(&mut self, task: u32, number: u32) -> Result<Kept> {
         let turn = self.r.turn;
         if let Some(s) = self.r.kept.get(&(task, number)).filter(|s| s.turn == turn) { return Ok(s.what.clone()); }
-        let Some(object) = self.mac.object(task, number) else { fail!("object {number} of task {task} isn't there") };
+        let (start, found) = (times::start(), self.mac.object(task, number));
+        times::end(Stage::Objects, start);
+        let Some(object) = found else { fail!("object {number} of task {task} isn't there") };
         if let Some(s) = self.r.kept.get_mut(&(task, number)).filter(|s| s.object == object) { s.turn = turn; return Ok(s.what.clone()); }
         let (what, copied) = self.make(task, &object)?;
         self.r.kept.insert((task, number), Slot { object, what: what.clone(), copied, turn });
@@ -516,6 +535,7 @@ impl Go<'_> {
     fn renew(&mut self, number: u32, back: bool) -> Result<()> {
         let Some(at) = self.mac.object(self.task, number).and_then(|o| o.buffer()).filter(|b| b.private) else { return Ok(()) };
         let own = self.buffer(self.task, number)?;
+        let start = times::start();
         let all = |src_offset| [vk::BufferCopy { src_offset, dst_offset: 0, size: own.len }];
         if back {
             let Some(parts) = self.mac.parts(self.task, at.at, at.len) else { fail!("a buffer that the GPU may not bring back") };
@@ -530,6 +550,7 @@ impl Go<'_> {
             self.settle();
             unsafe { self.v.dev.cmd_copy_buffer(self.f.cmd, raw, own.raw, &all(from)); }
         }
+        times::end(Stage::Copy, start);
         Ok(())
     }
 
@@ -663,21 +684,21 @@ impl Go<'_> {
         Ok(())
     }
 
-    fn screen(&mut self, number: u32, to: Window) -> Result<()> {
+    fn screen(&mut self, number: u32, to: Window) -> Result<Changed> {
         let Some(p) = self.mac.object(0, number).and_then(|o| o.picture(0)) else { fail!("picture {number} isn't there") };
         // Most often it is known from drawing, with its real format.
         let p = self.picture(number, 0, &Texture { kind: 2, format: 80, usage: 1, size: [p.size[0], p.size[1], 1], levels: 1, samples: 1, layers: 1, private: false })?;
         if !matches!(p.image.format.vk, vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB) { fail!("a picture of format {:?}", p.image.format.vk) }
         self.f.hold(&p);
         self.ready(&p)?;
-        let (at, len) = (to.at as usize, to.len);
-        let b = match &self.r.screen { Some((a, b)) if (*a, b.len) == (at, len) => b.clone(), _ => { let b = Arc::new(Buffer::on(&self.v, to)?); self.r.screen = Some((at, b.clone())); b } };
-        self.f.hold(&b);
+        let len = to.len;
+        let s = match &self.r.screen { Some(s) if s.lock().unwrap().is_for(&to) => s.clone(), _ => { let s = Arc::new(Mutex::new(Screen::new(&self.v, to)?)); self.r.screen = Some(s.clone()); s } };
+        self.f.hold(&s);
         let size = p.image.size(0);
         let r = region(&p.image.format, vk::ImageAspectFlags::COLOR, len, 0, 0, 0, 0, 0, [0; 3], size, size)?;
         self.outside(); self.settle();
-        unsafe { self.v.dev.cmd_copy_image_to_buffer(self.f.cmd, p.image.raw, GENERAL, b.raw, &[r]); }
-        Ok(())
+        let shown = s.lock().unwrap().show(self.f.cmd, |b| unsafe { self.v.dev.cmd_copy_image_to_buffer(self.f.cmd, p.image.raw, GENERAL, b, &[r]); });
+        Ok(shown)
     }
 
     /// Textures in buffers go back into them.

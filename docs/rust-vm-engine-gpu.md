@@ -420,7 +420,9 @@ Display n uses channel 5 + n and bit n of register `0x1014`. Command 1 gives the
 | 6 | display, picture, task |
 | 7 | display, task, picture, gamma table's address and length, entries, sum. Address 0: unchanged |
 
-The picture is a shared picture of task 0, three in turn. The GPU copies it into the memory that the service shows.
+The picture is a shared picture of task 0, three in turn. The GPU compares it with the one before and writes only the pixels that differ into the memory that the service shows, with a mark for each page of 4 KB (`rwsm-gpu/src/screen.rs`); the service then reads only those pages.
+
+**Refresh rate:** at each start the service writes the rate of Windows' main screen into `vm.toml` (`[display] refresh_rate`, 60 without it). The engine allows 30 to 500; 60 and 180 were tried, and macOS takes them at once, from the Hz field above and the vertical sync event sent as often. Compatible graphics stay at 60. A change of Windows' rate counts from the next start.
 
 **Gamma:** macOS 26 sends no table, also not when a program sets one with `CGSetDisplayTransferByFormula`, which reports success. So the engine applies none. If one ever comes, the log says so.
 
@@ -526,6 +528,8 @@ Safari, Apple's apps and 3D apps, and what a real argument buffer holds.
 
 A trial is a VM folder whose `vm.toml` has a table `[trial]`. The engine then only reads the Mac's disk: what macOS writes goes into `changes.qcow2` in the trial's folder, and the run ends at the first restart or panic, with macOS's panic text in the log. `gpu = "<part of a GPU's name>"` in that table chooses the GPU. The table is for development; RWSM never writes it. `cache/gpu-setup.ps1` (not in Git) makes such a folder, with copies of the small files, so nothing in the Mac's own folder is written. `RWSM_GPU_DUMP=1` also logs each command of the work with its name and words, and every object that is new or changed, with the first words and the sum of a buffer's memory. That is what is on the Mac's screen, so it is only for development.
 
-In macOS, `macbench` (built on Windows with `sh tests/bench/guest/build.sh`) has `device` (the GPU's variables), `classes` (the Metal driver's classes and methods), `buffer` (the pattern test), `triangle` (drawing and textures, compared pixel by pixel) and `commands [first case]`. Some cases of `commands` are stopped by Metal's own checks; it goes on with the next one.
+`RWSM_TIMES=1` writes a line every 2 s with how long each stage of drawing took, on this PC and on its GPU (`rwsm-gpu/src/times.rs`), and why the Mac's processors stopped. `gate rate moving`, `scroll` and `mission` count the pictures that Mac mode shows. Tests that count pictures need their window in front: Windows takes only about two a second from a window that is covered.
+
+In macOS, `macbench` (built on Windows with `sh tests/bench/guest/build.sh`) has `device` (the GPU's variables), `classes` (the Metal driver's classes and methods), `buffer` (the pattern test), `triangle` (drawing and textures, compared pixel by pixel) `moving [seconds]` (a window that changes with every picture) and `commands [first case]`. Some cases of `commands` are stopped by Metal's own checks; it goes on with the next one.
 
 A line `gpu: unknown command <number> in drawing work: <words>`, or `on channel <n>`, means that macOS sent something this document doesn't name. It comes once for each number.

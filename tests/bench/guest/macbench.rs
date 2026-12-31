@@ -1,5 +1,5 @@
 //! The part of the baseline that runs inside macOS. Built on Windows without Apple's SDK: see build.sh.
-//!   macbench cpu | disk | gpu | triangle | device | classes | buffer | commands | shaders [version] | net <host:port>
+//!   macbench cpu | disk | gpu | triangle | device | classes | buffer | commands | shaders [version] | moving [seconds] | net <host:port>
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -156,6 +156,7 @@ macro_rules! send {
 }
 
 mod commands;
+mod moving;
 mod shaders;
 mod triangle;
 
@@ -398,7 +399,8 @@ fn main() {
         Some("buffer") => buffer(args.get(2).map_or(0, |n| n.parse().unwrap())),
         Some("commands") => commands::run(args.get(2).map(|n| n.parse().unwrap())),
         Some("shaders") => shaders::run(args.get(2).cloned()),
+        Some("moving") => moving::run(args.get(2).map_or(20.0, |n| n.parse().unwrap())),
         Some("net") => net(&args[2]),
-        _ => panic!("macbench cpu | disk | gpu | triangle | device | classes | buffer | commands | shaders | net <host:port>"),
+        _ => panic!("macbench cpu | disk | gpu | triangle | device | classes | buffer | commands | shaders | moving [seconds] | net <host:port>"),
     }
 }

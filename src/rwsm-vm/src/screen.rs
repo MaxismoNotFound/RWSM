@@ -10,7 +10,8 @@ use std::time::Duration;
 const MEMORY: u32 = frames::MEMORY as u32;
 
 /// What an app or a test can take a picture of.
-pub struct Screen { pub size: (u16, u16), pub frames: Arc<Frames>, registers: Mutex<[u16; 11]>, edid: [u8; 128], /// The graphics device draws.
+pub struct Screen { pub size: (u16, u16), /// Pictures a second that the graphics device offers. The plain screen has 60.
+    pub rate: u32, pub frames: Arc<Frames>, registers: Mutex<[u16; 11]>, edid: [u8; 128], /// The graphics device draws.
     left: AtomicBool }
 
 // The registers of the "Bochs" display interface.
@@ -23,12 +24,12 @@ const X: usize = 8;
 const Y: usize = 9;
 
 impl Screen {
-    pub fn new(size: (u16, u16), frames: Arc<Frames>) -> Arc<Screen> {
+    pub fn new(size: (u16, u16), rate: u32, frames: Arc<Frames>) -> Arc<Screen> {
         let mut registers = [0; 11];
         registers[0] = 0xb0c5;
         registers[10] = (MEMORY >> 16) as u16;
         frames.set_size(Size::default());
-        Arc::new(Screen { size, frames, registers: Mutex::new(registers), edid: edid(size), left: AtomicBool::new(false) })
+        Arc::new(Screen { size, rate, frames, registers: Mutex::new(registers), edid: edid(size), left: AtomicBool::new(false) })
     }
 
     pub fn function(self: &Arc<Screen>, machine: &Arc<Machine>) -> Arc<Function> {
@@ -49,20 +50,21 @@ impl Screen {
     }
 
     /// The place for the graphics device's picture: at the end, because the plain screen's is at the start.
-    /// shortcut: the two overlap from about 3840 x 2160 on, where macOS could draw into the picture through the plain screen; more memory for both if that is ever seen.
+    /// shortcut: the two overlap from about 3840 x 2160 on, where macOS could draw into the picture through the plain screen, and that stays until the pixels change; more memory for both if that is ever seen.
     pub fn place(w: usize, h: usize) -> Option<Size> {
         let bytes = w.checked_mul(h)?.checked_mul(4)?.next_multiple_of(4096);
         Some(Size { w, h, line: w, start: frames::MEMORY.checked_sub(bytes)? }).filter(|s| s.bytes().is_some())
     }
-    /// The graphics device has put a picture there. From now on the plain screen isn't shown.
-    pub fn shown(&self, size: Size) {
+    /// The graphics device has put a picture there, and these of its pages changed. From now on the plain screen isn't shown.
+    pub fn shown(&self, size: Size, changed: impl Iterator<Item = bool>) {
         let r = self.registers.lock().unwrap();
         self.left.store(true, SeqCst);
         if size != self.frames.size() { return self.frames.set_size(size); }
         drop(r);
-        let page = size.start / 4096 & !63;
-        self.frames.mark(page, &vec![u64::MAX; (frames::MEMORY / 4096 - page) / 64]);
-        self.frames.tell();
+        let (first, page) = (size.start / 4096 & !63, size.start / 4096 & 63);
+        let mut pages = vec![0u64; frames::MEMORY / 4096 / 64 - first / 64];
+        for (n, _) in changed.enumerate().filter(|c| c.1) { pages[(page + n) / 64] |= 1 << ((page + n) % 64); }
+        if self.frames.mark(first, &pages) { self.frames.tell(); }
     }
 
     /// Tells the service of changes, on a thread of its own, when it asks for them.
