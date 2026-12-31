@@ -65,6 +65,17 @@ impl Kernel {
     }
 }
 
+/// Where a vnode has the list of its file system's functions: `function` (a VNOP_ one) loads it, and right after it the number at `number`, its own place in that list.
+/// # Safety
+/// `function` has to be a function of the kernel.
+pub unsafe fn list(function: u64, number: u64) -> Option<u64> {
+    let b = |at: u64| *(at as *const u8);
+    // mov r64, [r64 + distance]; movsxd r64, [rip + distance]
+    let at = (function..function + 200).find(|at| b(*at) & 0xfa == 0x48 && b(at + 1) == 0x8b && b(at + 2) & 0xc0 == 0x80 && b(at + 2) & 7 != 4
+        && b(at + 7) & 0xfb == 0x48 && b(at + 8) == 0x63 && b(at + 9) & 0xc7 == 5 && (at + 14).wrapping_add_signed(u32_at(at + 10) as i32 as i64) == number)?;
+    Some(u32_at(at + 3) as u64)
+}
+
 /// The distance for a call at `at` to `target`.
 pub fn distance(at: u64, target: u64) -> Option<i32> { i32::try_from(target.wrapping_sub(at + 5) as i64).ok() }
 
@@ -109,6 +120,15 @@ mod tests {
             }
             drop(memory);
         }
+    }
+
+    #[test]
+    fn finds_the_list_of_functions() {
+        // From macOS 26.7.5's VNOP_VERIFY: mov rcx, [r15 + 0xd0]; movsxd rdx, [rip + 0x9d2f8a]
+        let mut code = vec![0x90u8; 300];
+        code[112..126].copy_from_slice(&[0x49, 0x8b, 0x8f, 0xd0, 0, 0, 0, 0x48, 0x63, 0x15, 0x8a, 0x2f, 0x9d, 0]);
+        let function = code.as_ptr() as u64;
+        assert_eq!(unsafe { [list(function, function + 126 + 0x9d2f8a), list(function, function)] }, [Some(0xd0), None]);
     }
 
     #[test]

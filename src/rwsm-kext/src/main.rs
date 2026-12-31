@@ -11,7 +11,7 @@ const NAME: &str = "RwsmGraphics";
 const ID: &str = "org.rwsm.graphics";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// What kext.rs calls, in the order of its Imports.
-const IMPORTS: [&str; 2] = ["_IOLog", "_PE_parse_boot_argn"];
+const IMPORTS: [&str; 4] = ["_IOLog", "_PE_parse_boot_argn", "_IOMalloc", "_IOFree"];
 const PAGE: usize = 0x1000;
 
 fn u32_at(b: &[u8], at: usize) -> u32 { u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) }
@@ -67,6 +67,7 @@ fn extension(library: &[u8]) -> Result<Vec<u8>, String> {
             0x19 => {
                 let name = String::from_utf8_lossy(&c[8..24]).trim_end_matches('\0').to_string();
                 if name == "__LINKEDIT" { continue; }
+                if u64_at(c, 32) as usize > (u64_at(c, 48) as usize).next_multiple_of(PAGE) { return Err(format!("{name} needs memory that isn't in the file")); }
                 segments.push(Segment { name, address: u64_at(c, 24), place: u64_at(c, 40) as usize, size: u64_at(c, 48) as usize });
             }
             0x2 => {
