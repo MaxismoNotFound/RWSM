@@ -30,6 +30,9 @@ pub fn is_trial(toml: &Toml) -> bool { toml.has("trial") }
 /// RWSM's VM engine, src/rwsm-vm.
 pub fn engine() -> PathBuf { win::exe_dir().join("rwsm-vm.exe") }
 
+/// In the VM's folder: macOS's last words after a kernel panic. The engine writes it, the service tells the user and takes it away.
+pub const PANIC: &str = "logs\\macos-panic.txt";
+
 /// The engine's process id, 0 when it isn't running. The names of its files are those of older runtimes.
 pub fn pid(root: &Path, vm: &str) -> u32 {
     fs::read_to_string(dir(root, vm).join("qemu.pid")).ok().and_then(|p| p.trim().parse().ok()).filter(|&pid| qemu::process_runs(pid, &engine())).unwrap_or(0)

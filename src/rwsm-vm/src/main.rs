@@ -86,19 +86,28 @@ fn renderer(s: &Settings) -> Result<Option<rwsm_gpu::render::Renderer>, String> 
     gpu::renderer(s.trial.as_ref().map_or("", |t| &t.gpu), s.folder.join("gpu-shaders")).map(Some)
 }
 
-/// Finds macOS's last words in its memory.
-fn show_panic(ram: &mem::Ram) {
+/// Finds macOS's last words in its memory. After a quotation mark they are those of an earlier panic, in a report that macOS has read.
+fn find_panic(bytes: &[u8]) -> Option<String> {
     const START: &[u8] = b"panic(cpu ";
-    for (_, base, size) in ram.blocks() {
-        let bytes = unsafe { std::slice::from_raw_parts(base, size as usize) };
-        let mut at = 0;
-        while let Some(i) = bytes[at..].windows(START.len()).position(|w| w == START) {
-            let text = &bytes[at + i..(at + i + 7000).min(bytes.len())];
-            at += i + START.len();
-            if text[START.len()].is_ascii_digit() { note!("{}", String::from_utf8_lossy(text.split(|&b| b == 0).next().unwrap())); return; }
+    let mut at = 0;
+    while let Some(i) = bytes[at..].windows(START.len()).position(|w| w == START) {
+        let from = at + i;
+        at = from + START.len();
+        if bytes.get(at).is_some_and(u8::is_ascii_digit) && (from == 0 || bytes[from - 1] != b'"') {
+            let text = &bytes[from..(from + 7000).min(bytes.len())];
+            return Some(String::from_utf8_lossy(text.split(|&b| b == 0).next().unwrap()).into());
         }
     }
-    note!("no panic in macOS's memory");
+    None
+}
+
+/// Puts them into the log and into a file, which the service looks for.
+fn show_panic(ram: &mem::Ram, folder: &Path) {
+    let Some(text) = ram.blocks().into_iter().find_map(|(_, base, size)| find_panic(unsafe { std::slice::from_raw_parts(base, size as usize) })) else { return note!("no panic in macOS's memory") };
+    note!("{text}");
+    // Under another name first, so that the service never reads half of it.
+    let (file, new) = (folder.join(launch::PANIC), folder.join("logs\\macos-panic.new"));
+    if let Err(why) = std::fs::write(&new, format!("{}\n{text}\n", rwsm_runtime::log::timestamp())).and_then(|_| std::fs::rename(&new, &file)) { note!("the panic can't be written to {}: {why}", file.display()); }
 }
 
 /// Runs the Mac once, from power on to power off or restart.
@@ -188,7 +197,7 @@ fn run(s: &Settings, renderer: Option<rwsm_gpu::render::Renderer>, ssh: Option<&
     for (block, disk) in &blocks { block.end(); disk.close().map_err(|e| format!("the disk can't be written: {e}"))?; }
     for f in &flash { f.save(); }
     stats::show();
-    if end == End::Reset { show_panic(&m.ram); if s.trial.is_some() { return Ok(End::Off); } }
+    if end == End::Reset { show_panic(&m.ram, &s.folder); if s.trial.is_some() { return Ok(End::Off); } }
     // The devices and the machine hold each other.
     m.ports.clear();
     m.memory.clear();
@@ -220,5 +229,34 @@ fn main() {
     match end {
         Ok(end) => { note!("the Mac ended: {end:?}"); std::process::exit((end == End::Crash) as i32) }
         Err(why) => { note!("{why}"); std::process::exit(1) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_only_a_new_panic() {
+        let panic = "panic(cpu 2 caller 0xffffff800c067b1b): pmap_recycle_page: page 0x1000 is referenced @pmap.c:1511\nPanicked task";
+        assert_eq!(find_panic(format!("panic(cpu %d caller\0{panic}\0more").as_bytes()).as_deref(), Some(panic));
+        assert_eq!(find_panic(panic.as_bytes()).as_deref(), Some(panic));
+        // Those in the kernel's code and in the report of an earlier panic.
+        assert_eq!(find_panic(format!("panic(cpu %d caller\0{{\"macOSPanicString\":\"{panic}\"}} panic(cpu ").as_bytes()), None);
+    }
+
+    #[test]
+    fn a_panic_goes_into_the_services_file() {
+        let folder = std::env::temp_dir().join(format!("rwsm-panic-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("logs")).unwrap();
+        let (ram, file) = (mem::Ram::new(4 << 20), folder.join(launch::PANIC));
+        show_panic(&ram, &folder);
+        assert!(!file.exists());   // an ordinary restart
+        ram.write(0x12345, b"panic(cpu 2 caller 0x1): one\nPanicked task\0");
+        show_panic(&ram, &folder);
+        show_panic(&ram, &folder);   // and over an earlier one
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.lines().nth(1) == Some("panic(cpu 2 caller 0x1): one") && text.ends_with("Panicked task\n"), "{text}");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

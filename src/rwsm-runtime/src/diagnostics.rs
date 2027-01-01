@@ -100,6 +100,7 @@ pub fn export(root: &Path) -> Option<PathBuf> {
     let mouse = unsafe { (if GetSystemMetrics(SM_SWAPBUTTON) != 0 { "right (swapped)" } else { "left" }, GetSystemMetrics(SM_CMOUSEBUTTONS)) };
     let mut r = format!("RWSM diagnostic report\n\nMouse: primary button {}, {} buttons\nVM engine: {engine}\n\n== system ==\n{}", mouse.0, mouse.1, summary(root));
     let mut part = |title: &str, file: &Path, kb: u64| { let _ = write!(r, "\n== {title} ==\n{}", tail(file, kb * 1024)); };
+    if vm.join(crate::vm::launch::PANIC).exists() { part("macOS's kernel panic", &vm.join(crate::vm::launch::PANIC), 16); }
     part("RWSM log (logs\\rwsm.log, tail)", &logs.join("rwsm.log"), 64);
     part("vm.toml", &vm.join("vm.toml"), 8);
     part("runtime log (tail)", &vm_logs.join("qemu.log"), 64);

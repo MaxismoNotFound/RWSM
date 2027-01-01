@@ -105,6 +105,9 @@ unsafe fn tray_menu(window: HWND) -> i32 {
     }
 }
 
+/// Shows a message above the other windows and waits until the user closes it.
+pub fn tell(text: &str) { unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide("RWSM").as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST); } }
+
 /// Shuts macOS down when it can. During setup only RWSM's own programs are ended: the installer, what was
 /// downloaded and the disk stay for the next time.
 pub fn quit() {

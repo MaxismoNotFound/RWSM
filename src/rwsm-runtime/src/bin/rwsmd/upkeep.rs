@@ -3,14 +3,15 @@
 use crate::{desktop, every, open_manager, service, Service};
 use std::collections::HashSet;
 use std::fs;
+use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::thread::{self, sleep};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rwsm_runtime::graphics::{self, Action, Fault};
 use rwsm_runtime::log::Level;
 use rwsm_runtime::metal::{Done, Fitting};
-use rwsm_runtime::runtime::State;
-use rwsm_runtime::{host, paths, ssh, win};
+use rwsm_runtime::runtime::{State, VM};
+use rwsm_runtime::{diagnostics, host, paths, ssh, vm, win};
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE_MS: u64 = 60_000;
@@ -38,12 +39,36 @@ pub fn start() {
             if seconds % 5 == 0 { upkeep.tick(service()); }
         });
     });
+    // On its own: the message waits for the user.
+    let mut told = String::new();
+    every(SECOND, move || tell_panic(service(), &mut told));
     every(20 * SECOND, || {
         let s = service();
         s.scanning.store(true, Relaxed);
         add_new_apps(s);
         s.scanning.store(false, Relaxed);
     });
+}
+
+/// After a kernel panic of macOS: saves a report and shows where it is. `told`: the panic that was shown last.
+fn tell_panic(s: &Service, told: &mut String) {
+    let file = vm::dir(&s.root, VM).join(vm::launch::PANIC);
+    let Ok(text) = fs::read_to_string(&file) else { return };
+    if text == *told { return; }
+    let saved = diagnostics::export(&s.root);
+    s.note(Level::Error, "macos", &format!("macOS had a kernel panic. Report: {}\n{text}", saved.as_ref().map_or("not saved".into(), |f| f.display().to_string())));
+    desktop::tell(&panic_message(&text, saved.as_deref()));
+    // Only now: if RWSM ended before the user saw it, the next start shows it. A newer one gets its own message.
+    if fs::read_to_string(&file).is_ok_and(|now| now == text) { let _ = fs::rename(&file, s.root.join("logs\\macos-panic-last.txt")); }
+    *told = text;
+}
+
+/// `text`: the time, then macOS's own words.
+fn panic_message(text: &str, report: Option<&Path>) -> String {
+    let mut lines = text.lines();
+    let (when, what) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+    let report = report.map_or("RWSM couldn't save a report. Save one in Settings.".into(), |f| format!("A report with the logs was saved here:\n{}", f.display()));
+    format!("macOS crashed (kernel panic) on {when}. Work that wasn't saved in Mac apps may be lost.\n\n{report}\n\n{}", what.chars().take(300).collect::<String>())
 }
 
 /// What decides whether the service stays.
@@ -281,6 +306,14 @@ fn add_new_apps(s: &Service) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_message_says_when_what_and_where_the_report_is() {
+        let text = "2026-12-31 12:11:40\npanic(cpu 2 caller 0x1): pmap_recycle_page: page 0x1000 is referenced\nPanicked task\n";
+        let shown = panic_message(text, Some(Path::new("C:\\r.txt")));
+        assert!(shown.contains("on 2026-12-31 12:11:40.") && shown.contains("C:\\r.txt") && shown.ends_with("is referenced"), "{shown}");
+        assert!(panic_message("", None).contains("couldn't save a report"));
+    }
 
     #[test]
     fn rests_only_when_nothing_is_going_on() {
