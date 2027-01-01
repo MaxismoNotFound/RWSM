@@ -147,7 +147,7 @@ Get help through the [issue forms](https://github.com/MaxismoNotFound/RWSM/issue
 
 ## Acknowledgments
 
-* [QEMU](https://www.qemu.org), [reims-vgpu](https://github.com/steelbrain/reims-vgpu), OpenCore and EDK2
+* OpenCore and EDK2
 * [windows-reactor](https://crates.io/crates/windows-reactor)
 * [Best-README-Template](https://github.com/othneildrew/Best-README-Template)
 
