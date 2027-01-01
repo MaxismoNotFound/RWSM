@@ -112,9 +112,8 @@ macOS signs in as the user `rwsm` with a random password, shown under **Settings
 
 ## Roadmap
 
-- [x] First release with an installer
-- [ ] Test a complete macOS setup with the Rust programs
-- [ ] Translate the remaining Settings texts
+- [x] Working Rust VM custom engine
+- [ ] Complete stability
 
 See the [open issues](https://github.com/MaxismoNotFound/RWSM/issues) for proposed features and known issues.
 
@@ -129,12 +128,6 @@ Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [code
 3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
 4. Push the branch (`git push origin feature/AmazingFeature`)
 5. Open a pull request
-
-### Top contributors
-
-<a href="https://github.com/MaxismoNotFound/RWSM/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=MaxismoNotFound/RWSM" alt="Contributors" />
-</a>
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
