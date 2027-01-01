@@ -46,7 +46,7 @@ fn parse(list: &str) -> Vec<Win> {
 }
 
 /// The reporter's script. In desktop mode macOS keeps the wallpaper that the user chose.
-fn script(desktop_mode: bool) -> String { format!("var desktopMode = {desktop_mode};\n{REPORTER}") }
+fn script(desktop_mode: bool, size: &str) -> String { format!("var desktopMode = {desktop_mode}, usual = {:?}, large = {:?};\n{REPORTER}", size, format!("{}x{}", runtime::APP_DESKTOP.0, runtime::APP_DESKTOP.1)) }
 
 /// When macOS goes silent: what its processes are doing, and the latest crash reports. Each part is short and ends by itself, because some may hang.
 const SILENT: &str = r#"for P in WindowServer WallpaperAgent Dock osascript; do for I in $(pgrep -x $P | head -n 2); do echo "== $P: $(ps -o pid=,stat=,etime=,time= -p $I)"; sudo -n sample $I 1 -mayDie 2>/dev/null | head -c 60000; done; done
@@ -117,7 +117,7 @@ impl Streamer {
         let Some(mut command) = ssh::session(&self.root) else { return false };
         command.arg("test \"$(stat -f %Su /dev/console)\" = rwsm && exec osascript -l JavaScript -");
         let Ok(mut reporter) = child::spawn(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())) else { return false };
-        let _ = reporter.stdin.take().unwrap().write_all(script(self.desktop_mode()).as_bytes());
+        let _ = reporter.stdin.take().unwrap().write_all(script(self.desktop_mode(), &runtime::Runtime::new(&self.root).resolution()).as_bytes());
         let lines = guest::lines(reporter.stdout.take().unwrap());
         *lock(&self.reporter) = Some(reporter);
         let (mut handover, mut reporting, mut list) = (false, false, String::new());
@@ -155,6 +155,7 @@ impl Streamer {
                 if let [w @ 1..=i32::MAX, h @ 1..=i32::MAX, ref bar @ ..] = n[..] {
                     let mut st = self.state();
                     st.screen = (w, h);
+                    st.large = st.screen == runtime::APP_DESKTOP;
                     if let [bar @ 18..=44] = *bar { (st.bar.exact_h, st.bar.h) = (Some(bar), bar); }
                 }
                 if !self.watching.swap(true, Relaxed) { self.background(|s| s.after_connecting()); }
@@ -193,7 +194,7 @@ impl Streamer {
         if list.is_some() {
             // While this changes, the screen can show the new order before the list does (see `capture`).
             let stack = seen.iter().map(|w| (w.wid, w.z, w.at, w.parent)).collect();
-            if stack != st.stack { st.stack = stack; self.stack_changed.store(win::ticks(), Relaxed); }
+            if stack != st.stack { st.stack = stack; self.stack_changed.store(win::ticks(), Relaxed); self.wake_capture(); }
             self.lists.fetch_add(1, Relaxed);
             self.quit_closed_apps(st, &seen);
         }

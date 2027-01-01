@@ -83,6 +83,15 @@ fn windows_screen() -> Option<String> {
     ((1024..=7680).contains(&w) && (720..=4320).contains(&h) && w * h <= 33_554_432).then(|| format!("{w}x{h}"))
 }
 
+/// The Mac's hidden desktop while its apps have windows of their own on Windows: large enough to have them side by side, so that each
+/// is whole in macOS's picture. Two columns of 1920 points with room for their shadows, and as many pixels as the engine can compare.
+pub const APP_DESKTOP: (i32, i32) = (4096, 4080);
+
+/// Whether a Mac with a screen of this size gets it as well. From 3840 pixels on macOS draws a sharp HiDPI desktop, which a large one can't be.
+fn wants_app_desktop(size: &str) -> bool {
+    size.split_once('x').and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?))).is_some_and(|(w, h)| w < 3840 && h < 2160)
+}
+
 impl Runtime {
     pub fn new(root: &Path) -> Runtime { Runtime { root: root.into(), vm_dir: vm::dir(root, VM), one: Mutex::new(()) } }
 
@@ -178,6 +187,8 @@ impl Runtime {
         }
         let rate = screen_rate();
         let _ = self.change(&format!("{rate} Hz"), |t| t.set("display", "refresh_rate", rate as i64));   // without it macOS has 60 Hz
+        let large = wants_app_desktop(&self.resolution());   // the engine offers it only on a graphics card
+        let _ = self.change(&format!("large desktop for app windows: {large}"), |t| if large { t.set("display", "app_desktop", format!("{}x{}", APP_DESKTOP.0, APP_DESKTOP.1)) } else { t.remove("display", "app_desktop") });
         self.apply_profile();
         self.ensure_free_ssh_port();
         let Err(out) = launch::start(&self.root, VM) else { return Ok(()) };
@@ -376,6 +387,7 @@ mod tests {
     fn rounds_the_screens_rate() {
         assert_eq!([(179, 180.05), (59, 59.94), (60, 60.0), (143, 180.05), (144, f64::NAN), (1, 180.0)].map(|(mode, exact)| whole_rate(mode, exact)), [180, 60, 60, 143, 144, 60]);
         assert!(screen_rate() >= 24);
+        assert_eq!(["1920x1080", "3440x1440", "3840x2160", ""].map(wants_app_desktop), [true, true, false, false]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use crate::pipeline::{self, Library, Sampling};
 use crate::times::{self, Stage};
 use crate::screen::{Changed, Screen};
 use crate::state::{Depth, Layout, Level, Object, Sampler, Texture, Thing, View};
-use crate::vulkan::{Buffer, Image, Vulkan, Where, Window, GENERAL};
+use crate::vulkan::{Buffer, Image, Look, Vulkan, Where, Window, GENERAL};
 use crate::work::{name, Pass, Piece, Work};
 use crate::{fail, Result};
 use ash::vk;
@@ -691,14 +691,15 @@ impl Go<'_> {
         if !matches!(p.image.format.vk, vk::Format::B8G8R8A8_UNORM | vk::Format::B8G8R8A8_SRGB) { fail!("a picture of format {:?}", p.image.format.vk) }
         self.f.hold(&p);
         self.ready(&p)?;
-        let len = to.len;
         let s = match &self.r.screen { Some(s) if s.lock().unwrap().is_for(&to) => s.clone(), _ => { let s = Arc::new(Mutex::new(Screen::new(&self.v, to)?)); self.r.screen = Some(s.clone()); s } };
         self.f.hold(&s);
         let size = p.image.size(0);
-        let r = region(&p.image.format, vk::ImageAspectFlags::COLOR, len, 0, 0, 0, 0, 0, [0; 3], size, size)?;
+        // As R32Uint: a pixel's 4 bytes as they are.
+        let view = p.image.look(Look { kind: vk::ImageViewType::TYPE_2D, format: 53, aspect: vk::ImageAspectFlags::empty(), levels: (0, 1), slices: (0, 1), usage: vk::ImageUsageFlags::SAMPLED })?;
+        let mut s = s.lock().unwrap();
+        let set = self.f.set(s.layout())?;
         self.outside(); self.settle();
-        let shown = s.lock().unwrap().show(self.f.cmd, |b| unsafe { self.v.dev.cmd_copy_image_to_buffer(self.f.cmd, p.image.raw, GENERAL, b, &[r]); });
-        Ok(shown)
+        s.show(self.f.cmd, (set, view, [size[0], size[1]]))
     }
 
     /// Textures in buffers go back into them.

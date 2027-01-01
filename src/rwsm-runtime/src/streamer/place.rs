@@ -57,6 +57,24 @@ fn grip(edge: u32, r: Rect) -> Option<(i32, i32)> {
     Some((along(left, right, r.x, r.w), along(top, bottom, r.y, r.h)))
 }
 
+/// Whether one of two windows reaches the other, or its shadow does: the largest one macOS draws.
+pub(super) fn touch(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w + 56 && b.x < a.x + a.w + 56 && a.y < b.y + b.h + 76 && b.y < a.y + a.h + 76
+}
+
+/// The strip of the large desktop below its menu bar that the menus there open in, in points. Windows get a place in it last.
+pub(super) const MENUS: i32 = 680;
+
+/// A place for a window of this size on the large desktop that no other one reaches.
+fn free_place((w, h): (i32, i32), others: &[Rect], (sw, sh): (i32, i32), top: i32) -> Option<(i32, i32)> {
+    let below_menus = top + MENUS;
+    let (mut xs, mut ys): (Vec<i32>, Vec<i32>) = (others.iter().map(|o| o.x + o.w + 56).collect(), others.iter().map(|o| o.y + o.h + 76).collect());
+    (xs.push(8), ys.extend([below_menus, top]));
+    (xs.sort(), ys.sort_by_key(|&y| (y < below_menus, y)));
+    ys.iter().flat_map(|&y| xs.iter().map(move |&x| (x, y)))
+        .find(|&(x, y)| x >= 0 && y >= top && x + w <= sw && y + h <= sh && !others.iter().any(|&o| touch(Rect { x, y, w, h }, o)))
+}
+
 impl State {
     /// The windows macOS has, without RWSM's menu bar.
     pub(super) fn real(&self) -> impl Iterator<Item = &Win> + Clone { self.wins.values().filter(|w| w.wid != BAR) }
@@ -215,10 +233,18 @@ impl Streamer {
             st.fullscreen.insert(w.wid, before);
             let top = st.bar.height();
             let host = rect.map_or((0, 0), |r| ((r.left as f32 / k).round() as i32, (r.top as f32 / k).round() as i32));
-            Place { wid: w.wid, to: Rect { x: 0, y: top, w: st.screen.0, h: st.screen.1 - top }, host: Some(host) }
+            // On the large desktop the size of the monitor that the Windows window fills already.
+            let to = match rect.filter(|_| st.large) {
+                Some(r) => st.on_screen(Rect { w: ((r.right - r.left) as f32 / k).round() as i32, h: ((r.bottom - r.top) as f32 / k).round() as i32, ..w.at }),
+                None => Rect { x: 0, y: top, w: st.screen.0, h: st.screen.1 - top },
+            };
+            Place { wid: w.wid, to, host: Some(host) }
         } else {
-            let Some(before) = self.state().fullscreen.remove(&w.wid) else { return };
-            Place { wid: w.wid, to: before.at, host: Some(before.host) }
+            let st = &mut *self.state();
+            let Some(before) = st.fullscreen.remove(&w.wid) else { return };
+            // On the large desktop another window may be in its old place by now.
+            let to = if st.large { st.on_screen(Rect { x: w.at.x, y: w.at.y, ..before.at }) } else { before.at };
+            Place { wid: w.wid, to, host: Some(before.host) }
         };
         self.place(place);
     }
@@ -348,6 +374,55 @@ impl Streamer {
             let (wid, host) = (w.wid, self.host(st, &w));
             st.placed = Some(wid);
             self.background(move |s| { s.drag_from((x, y), (x, y - up)); ms(250); s.settle(wid, host); });
+            return;   // one at a time
+        }
+    }
+
+    /// Keeps the windows on the large desktop off each other, so that each one is whole in macOS's picture. Their Windows windows stay.
+    /// A window that finds no room stays where it is, and `capture` shows it as on the usual desktop.
+    pub(super) fn separate(&self) {
+        let st = &mut *self.state();
+        if st.pull.is_some() || st.placed.is_some() || st.place_busy || lock(&self.held).buttons != 0 { return; }
+        let quiet = since(self.last_press.load(Relaxed));
+        if quiet < 400 || st.real().any(|w| !w.is_app()) { return; }   // a menu would close
+        st.parted.retain(|wid, _| st.wins.contains_key(wid));
+        // A sheet goes with its window.
+        let mut apps: Vec<Win> = st.real().filter(|w| w.is_app() && w.missing == 0 && w.parent.is_none_or(|p| p == 0)).cloned().collect();
+        apps.sort_by_key(|w| -w.z);
+        let ((sw, sh), top) = (st.screen, st.bar.height());
+        for (n, w) in apps.iter().enumerate() {
+            let tries = st.parted.get(&w.wid).copied().unwrap_or(0);
+            if tries >= 3 || since(w.changed) < 300 { continue; }
+            if (w.at.w * 10 > sw * 9 || w.at.h * 10 > sh * 9) && !st.fullscreen.contains_key(&w.wid) {
+                // macOS's own zoom fills the desktop: the user means the monitor.
+                let k = self.compositor.scale();
+                let r = work_area();
+                let [x, y, right, bottom] = [r.left, r.top, r.right, r.bottom].map(|v| (v as f32 / k).round() as i32);
+                st.parted.insert(w.wid, tries + 1);
+                let to = Rect { x: w.at.x.max(0), y: w.at.y.max(top), w: (right - x).min(sw), h: (bottom - y).min(sh - top) };
+                let wid = w.wid;
+                self.background(move |s| s.place(Place { wid, to, host: Some((x, y)) }));
+                return;
+            }
+            let others: Vec<Rect> = apps.iter().filter(|o| o.wid != w.wid).map(|o| o.at).collect();
+            if !others.iter().any(|&o| touch(w.at, o)) { st.parted.remove(&w.wid); continue; }
+            // One that isn't in front only moves without coming forward while Command is held: not while the user types.
+            if n > 0 && quiet < 1500 { continue; }
+            let Some(to) = free_place((w.at.w, w.at.h), &others, st.screen, top) else { continue };
+            let Some((x, y)) = title_point(w, st.real(), st.screen) else { continue };
+            st.parted.insert(w.wid, tries + 1);
+            let (wid, by, host) = (w.wid, (to.0 - w.at.x, to.1 - w.at.y), self.host(st, w));
+            st.placed = Some(wid);
+            let pressed = self.last_press.load(Relaxed);
+            self.background(move |s| {
+                let command = |down| { s.command_held.store(down, Relaxed); s.send(&[Event::Key("meta_l", down)]); };
+                if n > 0 { command(true); }
+                s.drag_from((x, y), (x + by.0, y + by.1));
+                if n > 0 { command(false); }
+                s.last_press.store(pressed, Relaxed);   // that wasn't the user
+                ms(150);
+                s.settle(wid, host);
+            });
             return;   // one at a time
         }
     }
@@ -492,6 +567,20 @@ mod tests {
         s.resizing(BASE | 1, WMSZ_RIGHT, (1, 0), false);
         s.resizing(BASE | 1, WMSZ_RIGHT, (1, 0), true);
         assert!(s.state().pull.is_none());
+    }
+
+    #[test]
+    fn finds_room_on_the_large_desktop() {
+        let (screen, full) = (crate::runtime::APP_DESKTOP, (1920, 1040));
+        let mut wins: Vec<Rect> = Vec::new();
+        while let Some((x, y)) = free_place(full, &wins, screen, 24) {
+            let r = Rect { x, y, w: full.0, h: full.1 };
+            assert!(x + r.w <= screen.0 && y + r.h <= screen.1 && y >= 24 && !wins.iter().any(|&o| touch(r, o)), "{r:?}");
+            wins.push(r);
+        }
+        assert_eq!((wins.len(), wins[0].y), (6, 704));   // maximized ones, and clear of the menus
+        assert!(free_place((600, 400), &wins, screen, 24).is_some_and(|(_, y)| y == 24));   // that strip comes last
+        assert_eq!(free_place((4097, 100), &[], screen, 24), None);
     }
 
     #[test]

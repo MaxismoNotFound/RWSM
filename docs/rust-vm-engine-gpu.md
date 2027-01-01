@@ -424,6 +424,8 @@ The picture is a shared picture of task 0, three in turn. The GPU compares it wi
 
 **Refresh rate:** at each start the service writes the rate of Windows' main screen into `vm.toml` (`[display] refresh_rate`, 60 without it). The engine allows 30 to 500; 60 and 180 were tried, and macOS takes them at once, from the Hz field above and the vertical sync event sent as often. Compatible graphics stay at 60. A change of Windows' rate counts from the next start.
 
+**Large desktop for app windows:** on a graphics card (not on graphics built into the processor) the page above offers a second size, 4096x4080 (`[display] app_desktop` in `vm.toml`, written by the service when the resolution is below 3840x2160). macOS starts at the usual size; `window-reporter.js` changes to the large one for app windows and back for Mac mode and Setup Assistant. The size in mm belongs to the larger one, or macOS would choose HiDPI. The service drags windows off each other there (`separate` in `streamer/place.rs`), so that each one is whole in the picture and keeps drawing while another covers it on Windows, and copies only the pieces that changed (`copy_changed` in `capture.rs`). Windows that find no room are shown as on the usual desktop, with the covered parts kept from before.
+
 **Gamma:** macOS 26 sends no table, also not when a program sets one with `CGSetDisplayTransferByFormula`, which reports success. So the engine applies none. If one ever comes, the log says so.
 
 **Sizes:** the size comes from `vm.toml` at the start, as with the plain screen. 1920 x 1080 and 2560 x 1440 were seen. Sizes change only with a new start, and 2x wasn't tried.

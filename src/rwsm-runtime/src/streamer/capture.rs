@@ -1,5 +1,6 @@
 //! Gets macOS's screen from the engine and cuts the windows out of it.
 use super::pixels::{bar_height, bar_menus, commonest, fill_corners, menu_panel, traffic_lights, WINDOW_RADIUS};
+use super::place::MENUS;
 use super::watch::trimmed;
 use super::*;
 use crate::vm::{self, frames::{Frames, Size}};
@@ -69,7 +70,7 @@ fn margins(raw: Rect, [l, t, r, b]: Part, (pw, ph): (usize, usize), (sx, sy): (f
 struct Seen {
     /// Its place on the screen, and what is shown.
     place: Option<Part>,
-    shown: Option<Arc<Frame>>,
+    shown: Option<Arc<Mutex<Frame>>>,
     /// Pixels known to be its own, for the parts other windows cover. Taken only when a window list read
     /// after them still had the same stack: macOS switches windows on the screen before the list says
     /// so, and a copy of the window now in front stayed in the one behind.
@@ -81,12 +82,39 @@ struct Seen {
     behind: bool,
     /// Shown while the stack was changing: again once it has settled.
     redo: bool,
+    /// Shown with nothing in front of it.
+    alone: bool,
+    /// When `waiting` was last taken of a window that nothing covers.
+    kept: u64,
     /// When a menu opened from RWSM's bar was last there.
     menu: u64,
 }
 
 /// `at`: the window's place in macOS that it shows.
-struct Picture { wid: u32, at: Rect, frame: Frame, radius: f64 }
+/// `new`: its pixels, or the part of `Seen::shown` that is new already.
+struct Picture { wid: u32, at: Rect, new: New, radius: f64 }
+enum New { Frame(Frame), Part(Part) }
+
+/// Copies what changed of a window at this place on the screen. `rows`: see Screen. Gives the part in the window.
+fn copy_changed(to: &mut Frame, f: &Frame, rows: &[u64], [l, t, r, b]: Part) -> Option<Part> {
+    let unit = f.w.div_ceil(64);
+    let mut part: Option<Part> = None;
+    for y in t..b {
+        let mut bits = rows[y] & u64::MAX << (l / unit) & u64::MAX >> (63 - (r - 1) / unit);
+        while bits != 0 {
+            let first = bits.trailing_zeros() as usize;
+            let n = (bits >> first).trailing_ones() as usize;
+            bits &= u64::MAX.checked_shl((first + n) as u32).unwrap_or(0);
+            let (x, end) = ((first * unit).max(l), ((first + n) * unit).min(r));
+            let row = to.row_mut(x - l, y - t, end - x);
+            row.copy_from_slice(f.row(x, y, end - x));
+            row.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+            let p = part.get_or_insert([x - l, y - t, 0, 0]);
+            *p = [p[0].min(x - l), p[1], p[2].max(end - l), y - t + 1];
+        }
+    }
+    part
+}
 
 impl Streamer {
     pub(super) fn screen_loop(&self) {
@@ -110,9 +138,10 @@ impl Streamer {
             let size = frames.size();
             if size.bytes().is_some() {
                 let s = &mut *lock(&self.screen);
-                if size != last || (s.frame.w, s.frame.h) != (size.w, size.h) { s.frame = Frame::new(size.w, size.h); s.changed([0, 0, size.w, size.h]); }
+                if size != last || (s.frame.w, s.frame.h) != (size.w, size.h) { s.frame = Frame::new(size.w, size.h); s.renew(); }
                 last = size;
-                let changed = frames.copy(size, &mut s.frame.px);
+                let (rows, unit) = (&mut s.rows, size.w.div_ceil(64));
+                let changed = frames.copy_each(size, &mut s.frame.px, |y, from, to| rows[y] |= u64::MAX << (from / unit) & u64::MAX >> (63 - (to - 1) / unit));
                 if let Some(part) = changed { s.changed(part); }
                 if changed.is_some() { self.wake_capture(); }
                 self.live.store(true, Relaxed);
@@ -136,7 +165,7 @@ impl Streamer {
             let file = std::fs::read(&picture).unwrap_or_default();
             let Some((w, h, rgb)) = qmp::read_ppm(&file) else { ms(50); continue };
             let px = rgb.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-            if !self.live.load(Relaxed) { let s = &mut *lock(&self.screen); s.frame = Frame { w, h, px }; s.changed([0, 0, w, h]); }
+            if !self.live.load(Relaxed) { let s = &mut *lock(&self.screen); s.frame = Frame { w, h, px }; s.renew(); }
             self.wake_capture();
             let busy = since(self.last_input.load(Relaxed)) < 900 || since(self.stack_changed.load(Relaxed)) < 900;
             if !busy { sleep(Duration::from_millis(160).saturating_sub(start.elapsed())); }
@@ -159,16 +188,19 @@ impl Streamer {
             if wins.is_empty() { continue; }
             let stack_changed = self.stack_changed.load(Relaxed);
             // The stack changed: every window again once it settles, with the parts now covered.
-            if std::mem::replace(&mut stack_seen, stack_changed) != stack_changed { seen.values_mut().for_each(|s| s.redo = true); }
+            if std::mem::replace(&mut stack_seen, stack_changed) != stack_changed { seen.values_mut().for_each(|s| s.redo |= !s.alone); }
             let mut pictures = Vec::new();
             {
                 let screen = &mut *lock(&self.screen);
+                let rows = std::mem::replace(&mut screen.rows, vec![0; screen.frame.h]);
                 let f = &screen.frame;
                 if f.w == 0 || f.h == 0 { continue; }
                 let mut dirty = screen.dirty.take().unwrap_or_default();
                 if since(last_full) > 2000 { dirty = [0, 0, f.w, f.h]; last_full = win::ticks(); }
                 let points = self.state().screen;
                 let scale = (f.w as f64 / points.0 as f64, f.h as f64 / points.1 as f64);
+                // macOS's screen has just changed its size, and the reporter hasn't said so yet.
+                if (scale.0 - scale.1).abs() > 0.02 { screen.renew(); continue; }
                 self.compositor.set_density(scale.0 as f32);
                 if dirty[2] > 0 && (dirty[1] as f64) < 48.0 * scale.1 && f.w > 200 && f.h > 100 { self.find_menus(f, scale); }
                 let parents: HashMap<u32, u32> = wins.iter().filter_map(|w| Some((w.wid, w.parent?))).collect();
@@ -176,8 +208,8 @@ impl Streamer {
                     let pulled = pull.filter(|p| p.0 == w.wid).map(|p| p.1);
                     let square = fullscreen.contains(&w.wid) || w.wid == DESKTOP;
                     let s = seen.entry(w.wid).or_default();
-                    if placed == Some(w.wid) && s.shown.is_some() { continue; }
-                    if let Some(mut picture) = self.cut(f, scale, dirty, w, &wins, &parents, pulled, s) {
+                    if placed == Some(w.wid) && s.shown.is_some() { s.redo = true; continue; }
+                    if let Some(mut picture) = self.cut(f, scale, (dirty, &rows), w, &wins, &parents, pulled, s) {
                         if square { picture.radius = 0.0; }
                         pictures.push(picture);
                     }
@@ -200,7 +232,7 @@ impl Streamer {
 
     /// A window's picture out of the screen, when it has to be shown anew.
     #[allow(clippy::too_many_arguments)]
-    fn cut(&self, f: &Frame, (sx, sy): (f64, f64), dirty: Part, w: &Win, wins: &[Win], parents: &HashMap<u32, u32>, pulled: Option<Rect>, seen: &mut Seen) -> Option<Picture> {
+    fn cut(&self, f: &Frame, (sx, sy): (f64, f64), (dirty, rows): (Part, &[u64]), w: &Win, wins: &[Win], parents: &HashMap<u32, u32>, pulled: Option<Rect>, seen: &mut Seen) -> Option<Picture> {
         let is_bar = w.wid == BAR;
         let px = |r: Rect| [(r.x as f64 * sx) as i32, (r.y as f64 * sy) as i32, (r.w as f64 * sx) as i32, (r.h as f64 * sy) as i32];
         let mut at = w.at;
@@ -219,11 +251,12 @@ impl Streamer {
         if right <= x || bottom <= y || is_bar && (x as usize >= f.w || y as usize >= f.h) { return None; }
         let place = [x, y, right, bottom].map(|v| v as usize);
         let (x, y, pw, ph) = (place[0], place[1], place[2] - place[0], place[3] - place[1]);
+        let scale = sx.min(sy);
         // macOS moves the pixels before it says so: a window that moves or changes its size would show the
         // wrong place, with a strip of the desktop at one edge. The last whole picture stays until it is
         // still, except while the user drags the edge.
         let still = since(w.changed);
-        if pulled.is_none() && (still < 60 || w.is_app() && seen.shown.is_some() && still < 250) { return None; }
+        if pulled.is_none() && (still < 60 || w.is_app() && seen.shown.is_some() && still < 250) { seen.redo = true; return None; }
         let stack_changed = self.stack_changed.load(Relaxed);
         let settled = since(stack_changed) > 250;
         // A menu from RWSM's bar is elsewhere on Windows, but on macOS's screen it lies over windows, and is
@@ -231,7 +264,7 @@ impl Streamer {
         // pixels known to be their own.
         if wins.iter().any(|o| o.from_bar) { seen.menu = win::ticks(); }
         let menus = since(seen.menu) < 100 || since(self.bar_clicked.load(Relaxed)) < 400 || !settled && since(seen.menu) < 1000;
-        let hold = menus && w.is_app() && pulled.is_none() && seen.shown.is_some();
+        let hold = menus && w.is_app() && pulled.is_none() && seen.shown.is_some() && !(self.state().large && w.at.y > MENUS);
         // Two lists on: the one being read when the pixels were taken may have begun before them. Also when
         // nothing changes on the screen, or a window soon covered would have none of its own.
         let (lists, now) = (self.lists.load(Relaxed), win::ticks());
@@ -251,10 +284,38 @@ impl Streamer {
             seen.redo |= std::mem::take(&mut seen.behind);
         }
         if !(settled && seen.redo) && seen.place == Some(place) && seen.shown.is_some() && !overlap(dirty, place) { return None; }
+        // Other windows in front of it, with their shadows: those pixels aren't its own. Its app's lists,
+        // sheets and menus are left, their windows cover that place on Windows too. Not a menu opened from
+        // RWSM's bar, which is elsewhere on Windows, nor the app's other windows, which can be.
+        let inside = |[l, t, r, b]: [f64; 4]| -> Option<Part> {
+            let part = [(l * sx) as i32 - x as i32, (t * sy) as i32 - y as i32, (r * sx) as i32 - x as i32, (b * sy) as i32 - y as i32];
+            let part = [part[0].max(0), part[1].max(0), part[2].min(pw as i32), part[3].min(ph as i32)];
+            (part[0] < part[2] && part[1] < part[3]).then(|| part.map(|v| v as usize))
+        };
+        let (mut covers, mut attached): (Vec<Part>, Vec<Part>) = Default::default();
+        for o in wins.iter().filter(|o| !is_bar && o.wid != w.wid && o.wid != BAR && o.z > w.z) {
+            let edges = |r: Rect| [r.x, r.y, r.x + r.w, r.y + r.h].map(f64::from);
+            if o.pid == w.pid && !o.from_bar && (!o.is_app() || attached_to(o.wid, w.wid, parents)) {
+                attached.extend(inside(edges(o.at)));
+            } else {
+                // A front window's shadow, the largest one macOS draws.
+                let [l, t, r, b] = edges(o.raw);
+                covers.extend(inside([l - 56.0, t - 40.0, r + 56.0, b + 76.0]));
+            }
+        }
+        // Nothing covers it and it is where it was: only what changed is copied, once. That is every window on the large desktop.
+        if let Some(shown) = seen.shown.clone().filter(|_| !is_bar && !hold && !seen.redo && seen.place == Some(place) && covers.is_empty() && attached.is_empty()) {
+            let shown = &mut *lock(&shown);
+            if (shown.w, shown.h) == (pw, ph) {
+                let part = copy_changed(shown, f, rows, place);
+                if settled && part.is_some() && since(seen.kept) > 500 { (seen.kept, seen.waiting) = (now, Some((shown.clone(), lists, now, Vec::new()))); }
+                return part.map(|part| Picture { wid: w.wid, at, new: New::Part(part), radius: scale * self.radius(w) });
+            }
+        }
         seen.redo = !settled || hold;
-        let scale = sx.min(sy);
-        let mut picture = Picture { wid: w.wid, at, frame: Frame::new(pw, ph), radius: 0.0 };
-        let own = &mut picture.frame;
+        seen.alone = covers.is_empty() && attached.is_empty();
+        let mut frame = Frame::new(pw, ph);
+        let own = &mut frame;
         if is_bar {
             let (x0, x1, h) = { let bar = &self.state().bar; (bar.x0, bar.x1, bar.h) };
             let rows = ((h as f64 * sy).round() as usize).clamp(1, ph.min(f.h - y));
@@ -270,45 +331,30 @@ impl Streamer {
         }
         own.px.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
         seen.place = Some(place);
-        if is_bar { return Some(picture); }
-        picture.radius = scale * if w.is_app() { WINDOW_RADIUS } else if w.from_bar || w.layer == POPUP { 16.0 } else { 10.0 };
+        let picture = |frame, radius| Some(Picture { wid: w.wid, at, new: New::Frame(frame), radius });
+        if is_bar { return picture(frame, 0.0); }
+        let radius = scale * self.radius(w);
 
         if (w.from_bar || w.layer == POPUP) && w.trim.is_none() && pw > 40 && ph > 40 {
             let (color, panel) = menu_panel(own);
             seen.place = None;
             // Not painted yet: only the dark desktop is there.
             if color[..3].iter().all(|&c| c < 28) && still < 200 { return None; }
-            let st = &mut *self.state();
-            if let Some(m) = st.wins.get_mut(&w.wid).filter(|m| (m.raw.w, m.raw.h) == (w.raw.w, w.raw.h)) {
+            let panel = {
+                let st = &mut *self.state();
+                let m = st.wins.get_mut(&w.wid).filter(|m| (m.raw.w, m.raw.h) == (w.raw.w, w.raw.h))?;
                 let trim = margins(m.raw, panel, (pw, ph), (sx, sy));
                 (m.trim, m.at, m.changed) = (Some(trim), trimmed(m.raw, trim), 0);
+                let panel = m.clone();
                 self.sync(st, w.wid);
-            }
-            return None;   // next time the panel alone
+                panel
+            };
+            return self.cut(f, (sx, sy), (dirty, rows), &panel, wins, parents, pulled, seen);   // the panel alone
         }
 
-        // Other windows in front of it, with their shadows: those pixels aren't its own. Its app's lists,
-        // sheets and menus are left, their windows cover that place on Windows too. Not a menu opened from
-        // RWSM's bar, which is elsewhere on Windows, nor the app's other windows, which can be.
-        let inside = |[l, t, r, b]: [f64; 4]| -> Option<Part> {
-            let part = [(l * sx) as i32 - x as i32, (t * sy) as i32 - y as i32, (r * sx) as i32 - x as i32, (b * sy) as i32 - y as i32];
-            let part = [part[0].max(0), part[1].max(0), part[2].min(pw as i32), part[3].min(ph as i32)];
-            (part[0] < part[2] && part[1] < part[3]).then(|| part.map(|v| v as usize))
-        };
         let same_size = |f: &Frame| (f.w, f.h) == (pw, ph);
         if !seen.clean.as_ref().is_some_and(same_size) { seen.clean = None; }
         if hold && seen.clean.is_none() { return None; }
-        let (mut covers, mut attached): (Vec<Part>, Vec<Part>) = Default::default();
-        for o in wins.iter().filter(|o| o.wid != w.wid && o.wid != BAR && o.z > w.z) {
-            let edges = |r: Rect| [r.x, r.y, r.x + r.w, r.y + r.h].map(f64::from);
-            if o.pid == w.pid && !o.from_bar && (!o.is_app() || attached_to(o.wid, w.wid, parents)) {
-                attached.extend(inside(edges(o.at)));
-            } else {
-                // A front window's shadow, the largest one macOS draws.
-                let [l, t, r, b] = edges(o.raw);
-                covers.extend(inside([l - 56.0, t - 40.0, r + 56.0, b + 76.0]));
-            }
-        }
         // Never seen: its own background, the commonest colour in what is free of it.
         let color = if seen.clean.is_some() || covers.is_empty() && attached.is_empty() { [0; 4] } else {
             let free = |x: usize, y: usize| !covers.iter().any(|&[l, t, r, b]| (l..r).contains(&x) && (t..b).contains(&y));
@@ -316,7 +362,7 @@ impl Streamer {
             commonest(rows.flat_map(|y| (0..pw).step_by(3).map(move |x| (x, y))).filter(|&(x, y)| free(x, y)).map(|(x, y)| own.at(x, y))).unwrap_or([236, 236, 236, 255])
         };
         for &part in &covers { put(own, part, seen.clean.as_ref(), color); }
-        if !settled { seen.waiting = None; return (!hold).then_some(picture); }
+        if !settled { seen.waiting = None; return if hold { None } else { picture(frame, radius) }; }
         seen.behind = seen.waiting.as_ref().is_some_and(|(f, _, taken, _)| same_size(f) && stack_changed < *taken);
         if !seen.behind {
             // Under its app's lists and sheets as before, so that one doesn't stay there after it closed.
@@ -325,40 +371,76 @@ impl Streamer {
             covers.extend(attached);
             seen.waiting = Some((keep, lists, now, covers));
         }
-        if hold { picture.frame.clone_from(seen.clean.as_ref()?); }
-        Some(picture)
+        if hold { frame.clone_from(seen.clean.as_ref()?); }
+        picture(frame, radius)
     }
 
-    /// Shapes a picture and shows the rows that changed.
+    fn radius(&self, w: &Win) -> f64 { if w.is_app() { WINDOW_RADIUS } else if w.from_bar || w.layer == POPUP { 16.0 } else { 10.0 } }
+
+    /// Shapes a picture and shows the part that changed.
     fn present(&self, picture: Picture, seen: &mut HashMap<u32, Seen>) {
-        let Picture { wid, at, mut frame, radius } = picture;
-        fill_corners(&mut frame, radius);
+        let Picture { wid, at, new, radius } = picture;
         let Some(seen) = seen.get_mut(&wid) else { return };
-        let (mut top, mut bottom) = (0, frame.h);
-        let dirty = seen.shown.as_ref().filter(|s| (s.w, s.h) == (frame.w, frame.h)).map(|shown| {
-            let same = |y: &usize| shown.row(0, *y, frame.w) == frame.row(0, *y, frame.w);
-            top = (0..frame.h).take_while(same).count();
-            bottom = frame.h - (top..frame.h).rev().take_while(same).count();
-            Rect { x: 0, y: top as i32, w: frame.w as i32, h: (bottom - top) as i32 }
-        });
-        if top == bottom || !self.compositor.present(BASE | wid as u64, frame.w as u32, frame.h as u32, &frame.px, dirty) { return; }
+        let new_part = match new { New::Part(part) => Some(part), _ => None };
+        let (shown, dirty) = match new {
+            New::Part(part) => (seen.shown.clone().expect("a part is one of it"), Some(part)),
+            New::Frame(mut frame) => {
+                fill_corners(&mut frame, radius);
+                let dirty = seen.shown.as_ref().map(|s| lock(s)).filter(|s| (s.w, s.h) == (frame.w, frame.h)).map(|shown| {
+                    let same = |y: &usize| shown.row(0, *y, frame.w) == frame.row(0, *y, frame.w);
+                    let top = (0..frame.h).take_while(same).count();
+                    [0, top, frame.w, frame.h - (top..frame.h).rev().take_while(same).count()]
+                });
+                if dirty.is_some_and(|[_, top, _, bottom]| top == bottom) { return; }
+                (Arc::new(Mutex::new(frame)), dirty)
+            }
+        };
+        {
+            let frame = &mut *lock(&shown);
+            if matches!(new_part, Some([_, t, _, b]) if (t as f64) < radius || b as f64 > frame.h as f64 - radius) { fill_corners(frame, radius); }
+            let rect = dirty.map(|[l, t, r, b]| Rect { x: l as i32, y: t as i32, w: (r - l) as i32, h: (b - t) as i32 });
+            if !self.compositor.present(BASE | wid as u64, frame.w as u32, frame.h as u32, &frame.px, rect) {
+                // `shown` has pixels now that nobody saw: all of it next time.
+                if new_part.is_some() { seen.shown = None; }
+                seen.redo = true;
+                return;
+            }
+            self.frames_shown.fetch_add(1, Relaxed);
+            if self.latency_wanted.swap(false, Relaxed) { self.latency_ms.store(since(self.last_input.load(Relaxed)), Relaxed); }
+            if dirty.is_none_or(|d| d[1] < 56) {
+                let [yellow, green] = traffic_lights(frame);
+                if let Some(w) = self.state().wins.get_mut(&wid) { (w.yellow, w.green) = (yellow.unwrap_or(w.yellow), green.unwrap_or(w.green)); }
+            }
+        }
         // Another size than before: its window takes it now, not when the list said so.
         if dirty.is_none() && wid != DESKTOP { self.sync_at(&mut self.state(), wid, at); }
-        self.frames_shown.fetch_add(1, Relaxed);
-        if self.latency_wanted.swap(false, Relaxed) { self.latency_ms.store(since(self.last_input.load(Relaxed)), Relaxed); }
-        if top < 56 {
-            let [yellow, green] = traffic_lights(&frame);
-            if let Some(w) = self.state().wins.get_mut(&wid) { (w.yellow, w.green) = (yellow.unwrap_or(w.yellow), green.unwrap_or(w.green)); }
-        }
-        let frame = Arc::new(frame);
-        lock(&self.frames).insert(wid, frame.clone());
-        seen.shown = Some(frame);
+        lock(&self.frames).insert(wid, shown.clone());
+        seen.shown = Some(shown);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Picture { fn frame(self) -> Frame { let New::Frame(f) = self.new else { panic!("only a part") }; f } }
+
+    #[test]
+    fn copies_only_the_pieces_that_changed() {
+        let mut screen = Frame::new(4096, 8);
+        for (i, p) in screen.px.chunks_mut(4).enumerate() { p.copy_from_slice(&[i as u8, (i >> 8) as u8, 3, 0]); }
+        let mut rows = vec![0; 8];
+        let window = [100, 2, 4096, 7];
+        let mut shown = Frame::new(3996, 5);
+        assert_eq!(copy_changed(&mut shown, &screen, &rows, window), None);
+        // Beside the window, above it, and two pieces in it: one over its left edge, one at the screen's.
+        (rows[3], rows[1], rows[4]) = (1, 2, 2 | 1 << 63);
+        assert_eq!(copy_changed(&mut shown, &screen, &rows, window), Some([0, 2, 3996, 3]));
+        let at = |x: usize| { let [b, g, ..] = screen.at(100 + x, 4); [b, g, 3, 255] };
+        assert_eq!([0, 27, 28, 3931, 3932, 3995].map(|x| shown.at(x, 2)), [at(0), at(27), [0; 4], [0; 4], at(3932), at(3995)]);
+        copy_changed(&mut shown, &screen, &[u64::MAX; 8], window);
+        assert!((0..5).all(|y| (0..3996).all(|x| shown.at(x, y)[..3] == screen.at(x + 100, y + 2)[..3])));
+    }
 
     #[test]
     fn cuts_menu_shadows() {
@@ -392,10 +474,9 @@ mod tests {
         // Shows what `cut` gives, as capture_loop does, and says whether all of it is the window's own.
         let mut look = |screen: Frame, wins: &[Win]| {
             s.lists.fetch_add(2, Relaxed);
-            let Some(p) = s.cut(&screen, (1.0, 1.0), [0, 0, 400, 300], &wins[0], wins, &HashMap::new(), None, &mut seen) else { return true };
-            let clean = p.frame.px.chunks(4).all(|p| p[..3] == [200; 3]);
-            seen.shown = Some(Arc::new(p.frame));
-            clean
+            let Some(p) = s.cut(&screen, (1.0, 1.0), ([0, 0, 400, 300], &[u64::MAX; 300]), &wins[0], wins, &HashMap::new(), None, &mut seen) else { return true };
+            if let New::Frame(f) = p.new { seen.shown = Some(Arc::new(Mutex::new(f))); }
+            lock(seen.shown.as_ref().unwrap()).px.chunks(4).all(|p| p[..3] == [200; 3])
         };
         for _ in 0..3 { assert!(look(screen(0), &[app.clone()])); }
         s.bar_clicked.store(win::ticks(), Relaxed);
@@ -428,7 +509,7 @@ mod tests {
         let back = window(1, 10, 0, Rect { x: 0, y: 0, w: 400, h: 300 });
         let front = window(2, 20, 1, Rect { x: 60, y: 100, w: 240, h: 60 });
         let mut seen = Seen::default();
-        let mut cut = |screen: &Frame, dirty: Part, wins: &[Win]| s.cut(screen, (1.0, 1.0), dirty, &wins[0], wins, &HashMap::new(), None, &mut seen);
+        let mut cut = |screen: &Frame, dirty: Part, wins: &[Win]| s.cut(screen, (1.0, 1.0), (dirty, &[u64::MAX; 300]), &wins[0], wins, &HashMap::new(), None, &mut seen);
         let (active, none) = (looks(246, 242), [0; 4]);
         cut(&active, [0, 0, 400, 300], &[back.clone()]).unwrap();
         // Its pixels are its own two lists later, though nothing on the screen has changed since.
@@ -444,7 +525,7 @@ mod tests {
         stacked();
         cut(&screen, all, &wins).unwrap();
         s.lists.store(4, Relaxed);
-        assert!(same(&cut(&screen, none, &wins).unwrap().frame));
+        assert!(same(&cut(&screen, none, &wins).unwrap().frame()));
         // The front window grows on the screen before the list says so, in the colour of the side: the
         // page doesn't take that one, or both would be one colour from then on.
         let mut ahead = screen.clone();
@@ -455,7 +536,7 @@ mod tests {
         cut(&screen, all, &wins).unwrap();
         s.lists.store(8, Relaxed);
         cut(&screen, none, &wins);
-        assert!(same(&cut(&screen, all, &wins).unwrap().frame));
+        assert!(same(&cut(&screen, all, &wins).unwrap().frame()));
     }
 
     /// Two apps' windows on a made-up screen; the compositor isn't started, so nothing is shown.
@@ -469,19 +550,19 @@ mod tests {
         let front = window(2, 20, 1, Rect { x: 180, y: 120, w: 80, h: 40 });
         let all = [0, 0, 400, 300];
         let mut seen = Seen::default();
-        let cut = |screen: &Frame, wins: &[Win], seen: &mut Seen| s.cut(screen, (1.0, 1.0), all, &wins[0], wins, &HashMap::new(), None, seen);
+        let cut = |screen: &Frame, wins: &[Win], seen: &mut Seen| s.cut(screen, (1.0, 1.0), (all, &[u64::MAX; 300]), &wins[0], wins, &HashMap::new(), None, seen);
         // Alone, for two rounds of lists: its pixels become its own.
         for lists in [0, 2] {
             s.lists.store(lists, Relaxed);
-            assert_eq!(cut(&screen, &[back.clone()], &mut seen).unwrap().frame.at(10, 10), [200, 200, 200, 255]);
+            assert_eq!(cut(&screen, &[back.clone()], &mut seen).unwrap().frame().at(10, 10), [200, 200, 200, 255]);
         }
         assert!(seen.clean.is_some());
         put(&mut screen, [180, 120, 260, 160], None, [9, 9, 9, 0]);
         let covered = cut(&screen, &[back.clone(), front.clone()], &mut seen).unwrap();
-        assert!(covered.frame.px.chunks(4).all(|p| p == [200, 200, 200, 255]));
+        assert!(covered.frame().px.chunks(4).all(|p| p == [200, 200, 200, 255]));
         // Never seen alone: the background's colour. The app's own sheet stays.
-        assert_eq!(cut(&screen, &[back.clone(), front.clone()], &mut Seen::default()).unwrap().frame.at(150, 90), [200, 200, 200, 255]);
+        assert_eq!(cut(&screen, &[back.clone(), front.clone()], &mut Seen::default()).unwrap().frame().at(150, 90), [200, 200, 200, 255]);
         let sheet = Win { pid: 10, ..front };
-        assert_eq!(cut(&screen, &[back, sheet], &mut Seen::default()).unwrap().frame.at(150, 90), [9, 9, 9, 255]);
+        assert_eq!(cut(&screen, &[back, sheet], &mut Seen::default()).unwrap().frame().at(150, 90), [9, 9, 9, 255]);
     }
 }

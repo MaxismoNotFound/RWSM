@@ -123,7 +123,8 @@ pub struct Gpu { dump: bool, last: Mutex<(bool, u64, u64, u32)>, registers: Mute
     kicked: AtomicU32, /// The command that is being taken, and the one whose end is waited for.
     busy: [Mutex<Busy>; 2], /// Commands of each channel that wait for the GPU.
     waiting: Mutex<[u32; 32]>, screen: Arc<Screen>, /// Where the display's page is. 0: macOS has none yet.
-    display: AtomicU64 }
+    display: AtomicU64, /// The sizes that macOS can choose from: the plain screen's, and on a graphics card the large desktop's for app windows.
+    sizes: Vec<(u16, u16)> }
 
 /// The PC's GPU, ready to draw. `which`: a part of its name; if it fits none, the best is taken. `shaders`: the folder for translated shaders.
 /// The error starts as one of the texts in graphics.rs, which the service looks for in the log.
@@ -145,7 +146,8 @@ impl Gpu {
         let mut registers = vec![0; SIZE as usize];
         put(&mut registers, PORTS, 4, 1);
         let (kicks, take) = channel();
-        let gpu = Arc::new(Gpu { dump: std::env::var_os("RWSM_GPU_DUMP").is_some(), last: Mutex::new((false, 0, 0, 0)), registers: Mutex::new(registers), machine: Arc::downgrade(machine), function: OnceLock::new(), kicks: Mutex::new(kicks), kicked: AtomicU32::new(0), busy: Default::default(), waiting: Mutex::new([0; 32]), screen: screen.clone(), display: AtomicU64::new(0) });
+        let sizes = std::iter::once(screen.size).chain(screen.desktop.filter(|_| renderer.vulkan.card)).collect();
+        let gpu = Arc::new(Gpu { dump: std::env::var_os("RWSM_GPU_DUMP").is_some(), last: Mutex::new((false, 0, 0, 0)), registers: Mutex::new(registers), machine: Arc::downgrade(machine), function: OnceLock::new(), kicks: Mutex::new(kicks), kicked: AtomicU32::new(0), busy: Default::default(), waiting: Mutex::new([0; 32]), screen: screen.clone(), display: AtomicU64::new(0), sizes });
         let f = Function::new(machine, about, [Some(Bar::Mem(SIZE)), None, None, None, None, None], Some(gpu.clone()), None, &[MSI.to_vec()]);
         let _ = gpu.function.set(Arc::downgrade(&f));
         let (finished, wait) = channel::<Finished>();
@@ -385,7 +387,7 @@ impl Worker {
             (PLUG, &[0, page]) => {
                 let page = (page as u64) << 12;
                 if self.dump.is_some() { let mut b = [0; 0x300]; ram.read(page, &mut b); crate::note!("gpu: the display's page:{}", hex(words(&b))); }
-                for (at, bytes) in about_display(gpu.screen.size, gpu.screen.rate) { ram.write(page + at, &bytes); }
+                for (at, bytes) in about_display(&gpu.sizes, gpu.screen.rate) { ram.write(page + at, &bytes); }
                 gpu.display.store(page, SeqCst);
                 gpu.event(ram, ONLINE);
             }
@@ -462,17 +464,18 @@ fn known(channel: u32, what: u32) -> bool {
 }
 
 /// What the display's page says about it: where, and the bytes. The rest, such as its colours, stays as the driver writes it.
-fn about_display((w, h): (u16, u16), rate: u32) -> Vec<(u64, Vec<u8>)> {
+fn about_display(sizes: &[(u16, u16)], rate: u32) -> Vec<(u64, Vec<u8>)> {
     let mm = |pixels: u16| (pixels as u32 * 254 / 1090) as u16;   // 109 pixels an inch, so macOS takes it for a normal display and not for a Retina one
     let mut name = b"RWSM".to_vec();
     name.resize(14, 0);
     let two = |a: u16, b: u16| [a.to_le_bytes(), b.to_le_bytes()].concat();
+    let &(w, h) = sizes.last().expect("at least the plain screen's");   // the largest, or macOS takes that one for a Retina display
     vec![
         (0x04, name), (0x14, two(mm(w), mm(h))),
         (0x18, two(0, 0)),   // no pointer of its own: macOS draws it into the picture, as on the plain screen
         (0x1c, 1u32.to_le_bytes().to_vec()),   // takes gamma tables
-        (0x200, 1u32.to_le_bytes().to_vec()), (0x208, 1u16.to_le_bytes().to_vec()),   // the first list of sizes, with one: that of vm.toml
-        (0x210, [two(w, h), (rate << 16).to_le_bytes().to_vec()].concat()),
+        (0x200, 1u32.to_le_bytes().to_vec()), (0x208, (sizes.len() as u16).to_le_bytes().to_vec()),   // the first list of sizes
+        (0x210, sizes.iter().flat_map(|&(w, h)| [two(w, h), (rate << 16).to_le_bytes().to_vec(), vec![0; 8]].concat()).collect()),
     ]
 }
 
@@ -550,7 +553,7 @@ mod tests {
     fn finds_commands_that_nobody_announced() {
         let Ok(renderer) = renderer("", std::env::temp_dir().join("rwsm-no-shaders")) else { return println!("no GPU here") };
         let m = Arc::new(Machine::new(1, 64 << 20).unwrap());
-        let f = Gpu::function(&m, &Screen::new((640, 480), 60, Arc::new(rwsm_runtime::vm::frames::Frames::new(std::process::id()).unwrap())), renderer, None).unwrap();
+        let f = Gpu::function(&m, &Screen::new((640, 480), None, 60, Arc::new(rwsm_runtime::vm::frames::Frames::new(std::process::id()).unwrap())), renderer, None).unwrap();
         let set = |at, v| f.registers.as_ref().unwrap().write(0, at, 4, v);
         let put = |at: u64, words: &[u32]| for (i, w) in words.iter().enumerate() { m.ram.write(at + i as u64 * 4, &w.to_le_bytes()); };
         // Channel 2: its pages are listed in page 3, the only one is page 4.
@@ -565,11 +568,11 @@ mod tests {
     #[test]
     fn describes_the_display() {
         let mut page = [0xffu8; 0x300];
-        for (at, b) in about_display((2560, 1440), 180) { page[at as usize..][..b.len()].copy_from_slice(&b); }
+        for (at, b) in about_display(&[(1280, 720), (2560, 1440)], 180) { page[at as usize..][..b.len()].copy_from_slice(&b); }
         assert_eq!((&page[4..9], page[0x12]), (&b"RWSM\0"[..], 0xff));   // its number is the driver's
         let two = |at: usize| u16::from_le_bytes([page[at], page[at + 1]]);
         assert_eq!(([two(0x14), two(0x16)], [two(0x18), two(0x1a)]), ([596, 335], [0, 0]));   // a 27 inch one
-        assert_eq!(([two(0x208), two(0x210), two(0x212), two(0x214), two(0x216)], page[0x218]), ([1, 2560, 1440, 0, 180], 0xff));
+        assert_eq!((two(0x208), [0x210, 0x220].map(|at| [two(at), two(at + 2), two(at + 4), two(at + 6)]), page[0x230]), (2, [[1280, 720, 0, 180], [2560, 1440, 0, 180]], 0xff));
     }
 
     #[test]

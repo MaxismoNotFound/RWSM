@@ -27,7 +27,7 @@ unsafe impl Send for Room {}
 unsafe impl Sync for Room {}
 
 pub struct Vulkan {
-    pub name: String, _entry: ash::Entry, instance: ash::Instance, physical: vk::PhysicalDevice, pub dev: ash::Device, pub queue: vk::Queue, pub family: u32, memory: vk::PhysicalDeviceMemoryProperties, host: ash::ext::external_memory_host::Device,
+    pub name: String, /** A graphics card, not the processor's own GPU. */ pub card: bool, _entry: ash::Entry, instance: ash::Instance, physical: vk::PhysicalDevice, pub dev: ash::Device, pub queue: vk::Queue, pub family: u32, memory: vk::PhysicalDeviceMemoryProperties, host: ash::ext::external_memory_host::Device,
     /// Counts the finished work.
     pub done: vk::Semaphore, pub cache: vk::PipelineCache, pub limits: vk::PhysicalDeviceLimits, pub threads_together: u32,
     /// What not every GPU can: an empty descriptor, only alpha as a format, numbers that change every few instances.
@@ -81,6 +81,7 @@ impl Vulkan {
         let mut about = vk::PhysicalDeviceProperties2::default().push_next(&mut host).push_next(&mut v11);
         instance.get_physical_device_properties2(physical, &mut about);
         let (limits, version) = (about.properties.limits, about.properties.api_version);
+        let card = about.properties.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
         let name = about.properties.device_name_as_c_str().unwrap_or(c"a GPU").to_string_lossy().into_owned();
         let threads_together = v11.subgroup_size;
         if version < vk::API_VERSION_1_3 { return Err(format!("{name} has only Vulkan {}.{}, 1.3 is needed: update its driver", vk::api_version_major(version), vk::api_version_minor(version))); }
@@ -121,7 +122,7 @@ impl Vulkan {
         let mut counts = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
         let done = dev.create_semaphore(&vk::SemaphoreCreateInfo::default().push_next(&mut counts), None).map_err(|e| format!("{name}: {e}"))?;
         let cache = dev.create_pipeline_cache(&Default::default(), None).unwrap_or_default();
-        Ok(Vulkan { name, _entry: entry.clone(), physical, queue: dev.get_device_queue(family as u32, 0), family: family as u32, memory: instance.get_physical_device_memory_properties(physical), host: ash::ext::external_memory_host::Device::new(&instance, &dev), done, cache, limits, threads_together, empty, a8, divisor, pieces: Default::default(), features: Default::default(), lost: AtomicBool::new(false), fault: (faults.device_fault != 0).then(|| ash::ext::device_fault::Device::new(&instance, &dev)), messenger, instance, dev })
+        Ok(Vulkan { name, card, _entry: entry.clone(), physical, queue: dev.get_device_queue(family as u32, 0), family: family as u32, memory: instance.get_physical_device_memory_properties(physical), host: ash::ext::external_memory_host::Device::new(&instance, &dev), done, cache, limits, threads_together, empty, a8, divisor, pieces: Default::default(), features: Default::default(), lost: AtomicBool::new(false), fault: (faults.device_fault != 0).then(|| ash::ext::device_fault::Device::new(&instance, &dev)), messenger, instance, dev })
     }
 
     /// An error as text. A GPU that is gone is remembered.

@@ -91,7 +91,9 @@ impl Frames {
 
     /// Brings a copy of the picture, without gaps between its lines, up to date. Gives the part that differs now
     /// (left, top, right, bottom; the last ones outside).
-    pub fn copy(&self, size: Size, to: &mut [u8]) -> Option<[usize; 4]> {
+    pub fn copy(&self, size: Size, to: &mut [u8]) -> Option<[usize; 4]> { self.copy_each(size, to, |_, _, _| ()) }
+    /// The same, and tells `each` piece of a row that differs: y, from which x and to which.
+    pub fn copy_each(&self, size: Size, to: &mut [u8], mut each: impl FnMut(usize, usize, usize)) -> Option<[usize; 4]> {
         let (w, bytes) = (size.w * 4, size.bytes()?);
         if to.len() != w * size.h { return None; }
         // First the marks, then the pixels: what is drawn meanwhile is marked again.
@@ -110,6 +112,7 @@ impl Frames {
                     unsafe { std::ptr::copy_nonoverlapping(self.pixels().add(from + x), now.as_mut_ptr(), n); }
                     if row[x..x + n] != now[..n] {
                         row[x..x + n].copy_from_slice(&now[..n]);
+                        each(y, x / 4, (x + n).div_ceil(4));
                         let p = part.get_or_insert([usize::MAX, y, 0, 0]);
                         *p = [p[0].min(x / 4), p[1], p[2].max((x + n).div_ceil(4)), y + 1];
                     }
@@ -151,7 +154,9 @@ mod tests {
         assert!(engine.mark(64, &marks) && !engine.mark(0, &[0]));
         engine.tell();
         assert!(service.wait(Duration::from_secs(5)));
-        let part = service.copy(size, &mut copy).unwrap();
+        let mut pieces = Vec::new();
+        let part = service.copy_each(size, &mut copy, |y, from, to| pieces.push([from, y, to, y + 1])).unwrap();
+        assert_eq!(pieces, [part]);
         assert!(copy[(200 * 1000 + 500) * 4] == 7 && (part[1], part[3]) == (200, 201) && part[0] <= 500 && part[2] > 500);
         // One that doesn't fit isn't read.
         assert!(service.copy(Size { h: 60_000, ..size }, &mut copy).is_none() && Size::default().bytes().is_none());

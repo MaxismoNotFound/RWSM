@@ -22,6 +22,14 @@ macOS starts. On a 180 Hz display, a moving test picture was shown 180 times a s
 cost more: while something moves on its screen, macOS leaves its programs 10 to 25 % less of the
 graphics card than at 60 Hz. A lower rate in Windows lowers it in macOS too, from its next start.
 
+## App windows
+
+On a graphics card, macOS gets a large hidden desktop for app windows, where RWSM keeps
+them off each other. So a window that others cover on Windows keeps playing its video.
+There is room for about 5 windows nearly as large as a Full HD screen, or for more smaller
+ones; those without room stop while others cover them. Graphics built into the processor
+and compatible graphics keep the usual desktop, where covered windows always stop.
+
 ## Graphics beside a game
 
 macOS shares the graphics card with Windows' programs. A game that keeps the card

@@ -88,7 +88,7 @@ bash tests/rwsm-stage-installer-tests.sh src/rwsm-guest/provision/rwsm-stage-ins
 
 **The VM.** `runtime.rs` is the only owner. `vm/` is its controller: `launch.rs` starts and stops the engine, which reads `vm.toml`, the single definition of the VM; `create.rs` makes a new VM, `apple.rs` downloads macOS's installer and `bootimage.rs` makes and updates the OpenCore image. The folder is still called `runtime\reims-ctl`, so that older runtimes keep working. The service talks to macOS through QMP (`qmp.rs`: keys, clicks, screenshots), SSH (`ssh.rs`) and the engine's shared memory (macOS's screen, `vm/frames.rs`).
 
-**App windows** (`streamer/` then `compositor.rs`): `window-reporter.js` runs inside macOS and reports the windows over one SSH connection (`watch`); `capture` cuts each window out of the single picture of macOS's screen; `compositor.rs` draws them as borderless Windows windows; `input`/`actions` send user input back as USB keyboard and tablet.
+**App windows** (`streamer/` then `compositor.rs`): `window-reporter.js` runs inside macOS and reports the windows over one SSH connection (`watch`); `capture` cuts each window out of the single picture of macOS's screen (with a graphics card a large hidden desktop, on which `separate` in `place.rs` keeps windows apart); `compositor.rs` draws them as borderless Windows windows; `input`/`actions` send user input back as USB keyboard and tablet.
 
 **Setup** (`setup.rs`) installs macOS by driving Recovery: it types over QMP and recognizes screens in `screens.rs`, and clicks only screens it knows. Decisions without the VM are in `setup_rules.rs`. Test images are in `tests/fixtures/setup_assistant`.
 

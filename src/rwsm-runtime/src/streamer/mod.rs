@@ -104,7 +104,7 @@ fn covered<'a>(mut wins: impl Iterator<Item = &'a Win>, z: i32, x: i32, y: i32) 
 
 /// A point of the window's title bar that no other window covers.
 fn title_point<'a>(w: &Win, wins: impl Iterator<Item = &'a Win> + Clone, screen: (i32, i32)) -> Option<(i32, i32)> {
-    let (r, y) = (w.at, w.at.y + 8);
+    let (r, y) = (w.at, w.at.y + 5);   // above Safari's address field, whose list a click would open
     if r.h < 24 || y < 0 || y >= screen.1 { return None; }
     // Clear of the traffic lights and the round corner.
     let along = (r.x + (r.w / 2).min(110)..r.x + r.w - 28).step_by(16);
@@ -144,6 +144,8 @@ struct State {
     wins: BTreeMap<u32, Win>,
     /// macOS's screen, in points.
     screen: (i32, i32),
+    /// That is the large hidden desktop for app windows (runtime::APP_DESKTOP).
+    large: bool,
     /// Where the user last put a window of an app, from its macOS place: the app's next one opens there too.
     offsets: HashMap<u32, (i32, i32)>,
     bar: Bar,
@@ -162,6 +164,8 @@ struct State {
     native_fullscreen: HashMap<u32, (u64, u32)>,
     /// Windows moved up inside macOS's screen, once each.
     fitted: HashSet<u32>,
+    /// How often a window was moved off the others on the large desktop without getting free.
+    parted: HashMap<u32, u8>,
     /// When the user last asked an app to close a window, and when an app lost its last one after that.
     closed_by_user: HashMap<u32, u64>,
     emptied: HashMap<u32, u64>,
@@ -187,9 +191,17 @@ struct Held {
 
 /// macOS's screen as last received, and the part that changed since `capture` looked (left, top, right, bottom).
 #[derive(Default)]
-struct Screen { frame: Frame, dirty: Option<[usize; 4]> }
+struct Screen {
+    frame: Frame,
+    dirty: Option<[usize; 4]>,
+    /// The same for each row: a bit for each 64th of its width.
+    rows: Vec<u64>,
+}
 
 impl Screen {
+    /// All of it.
+    fn renew(&mut self) { self.changed([0, 0, self.frame.w, self.frame.h]); self.rows = vec![u64::MAX; self.frame.h]; }
+
     fn changed(&mut self, [l, t, r, b]: [usize; 4]) {
         let d = self.dirty.unwrap_or([l, t, r, b]);
         self.dirty = Some([d[0].min(l), d[1].min(t), d[2].max(r), d[3].max(b)]);
@@ -227,6 +239,8 @@ pub struct Streamer {
     /// The last input, and the last click, key or notch.
     last_input: AtomicU64,
     last_press: AtomicU64,
+    /// RWSM holds Command down in macOS, to move a window without bringing it forward: the user's keys wait.
+    command_held: AtomicBool,
     /// The last click RWSM made to bring an app forward, and the app.
     raised_at: AtomicU64,
     raised_pid: AtomicU32,
@@ -248,7 +262,7 @@ pub struct Streamer {
     held: Mutex<Held>,
     screen: Mutex<Screen>,
     /// Each window's last picture.
-    frames: Mutex<HashMap<u32, Arc<Frame>>>,
+    frames: Mutex<HashMap<u32, Arc<Mutex<Frame>>>>,
     queue: Mutex<Vec<Event>>,
     share: Mutex<Share>,
     clipboard: Mutex<String>,
@@ -283,14 +297,14 @@ impl Streamer {
             compositor,
             running: Default::default(), watching: Default::default(), setup_known: Default::default(), setup_active: Default::default(),
             setup_unhandled: Default::default(), desktop_hidden: Default::default(), full_screen: Default::default(), live: Default::default(),
-            focused: Default::default(), focused_at: Default::default(), last_input: Default::default(), last_press: Default::default(),
+            focused: Default::default(), focused_at: Default::default(), last_input: Default::default(), last_press: Default::default(), command_held: Default::default(),
             raised_at: Default::default(), raised_pid: Default::default(), bar_clicked: Default::default(), stack_changed: Default::default(),
             lists: Default::default(), simulators_tuned: Default::default(), updater_ended: Default::default(), login_restart: Default::default(), frames_shown: Default::default(), dump_ms: Default::default(),
             latency_ms: Default::default(), latency_wanted: Default::default(),
             state: Mutex::new(State {
-                wins: Default::default(), screen: (1920, 1080), offsets: Default::default(), bar: Default::default(), launching: Default::default(),
+                wins: Default::default(), screen: (1920, 1080), large: false, offsets: Default::default(), bar: Default::default(), launching: Default::default(),
                 pull: None, placed: None, placing: Default::default(), place_busy: false, fullscreen: Default::default(),
-                native_fullscreen: Default::default(), fitted: Default::default(), closed_by_user: Default::default(), emptied: Default::default(),
+                native_fullscreen: Default::default(), fitted: Default::default(), parted: Default::default(), closed_by_user: Default::default(), emptied: Default::default(),
                 stack: Default::default(), order: Default::default(), desktop_apps: Default::default(),
             }),
             held: Default::default(), screen: Default::default(), frames: Default::default(), queue: Default::default(), share: Default::default(),
@@ -379,6 +393,7 @@ impl Streamer {
     /// A window's last picture, as a .bmp file.
     pub fn picture(&self, wid: u32) -> Option<Vec<u8>> {
         let f = lock(&self.frames).get(&wid)?.clone();
+        let f = lock(&f);
         let stride = (f.w * 3).next_multiple_of(4);
         let mut bmp = crate::qmp::bmp_header(f.w, f.h);
         for row in f.px.chunks(f.w * 4) {
@@ -421,8 +436,9 @@ impl Streamer {
             st.offsets.clear();
             st.fullscreen.clear();
             if on && self.watching() { self.sync_desktop(st, true); }
-            // App windows need the flat backdrop, which only a new reporter sets.
-            if !on { if let Some(r) = &mut *lock(&self.reporter) { self.new_reporter.store(true, Relaxed); let _ = r.kill(); } }
+            // App windows need the flat backdrop, which only a new reporter sets. It also changes between the large desktop and
+            // the usual one.
+            if !on || st.large { if let Some(r) = &mut *lock(&self.reporter) { self.new_reporter.store(true, Relaxed); let _ = r.kill(); } }
         }
         if self.watching() { self.background(move |s| s.apply_desktop_profile(on)); }
     }
@@ -437,7 +453,8 @@ impl Streamer {
     pub fn desktop_apps(&self) -> Vec<String> { self.state().desktop_apps.iter().cloned().collect() }
 
     fn sync_desktop(&self, st: &mut State, connected: bool) {
-        let show = connected && !self.desktop_hidden.load(Relaxed);
+        // Not before macOS has its usual size again: the new reporter says so.
+        let show = connected && !st.large && !self.desktop_hidden.load(Relaxed);
         st.bar.pid = None;
         st.wins.retain(|&wid, _| {
             let keep = show && wid == DESKTOP;
@@ -511,16 +528,32 @@ impl Streamer {
         let base = &st.wins[&self.base(st, wid)];
         let (wid, pid, at) = (base.wid, base.pid, base.at);
         if let Some(offset) = base.offset { return offset; }
-        let offset = *st.offsets.entry(pid).or_insert_with(|| {
+        let offset = if st.large && base.is_app() { self.opens_at(st, pid, at) } else { *st.offsets.entry(pid).or_insert_with(|| {
             // An app's first window: where it is in macOS, but inside the main monitor.
             let k = self.compositor.scale();
             let area = work_area();
             let [left, top, right, bottom] = [area.left, area.top, area.right, area.bottom].map(|v| (v as f32 / k).round() as i32);
             let inside = |from: i32, size: i32, low: i32, high: i32| low.max(from.min(high - size)) - from;
             (inside(at.x, at.w, left, right), inside(at.y, at.h, top, bottom))
-        });
+        }) };
         if let Some(w) = st.wins.get_mut(&wid).filter(|w| w.is_app()) { w.offset = Some(offset); }
         offset
+    }
+
+    /// The same for a new window on the large desktop, where its macOS place says nothing: beside its app's front one, else in the
+    /// middle of the main monitor, and never exactly over another one.
+    fn opens_at(&self, st: &State, pid: u32, at: Rect) -> (i32, i32) {
+        const STEP: i32 = 28;
+        let k = self.compositor.scale();
+        let area = work_area();
+        let [left, top, right, bottom] = [area.left, area.top, area.right, area.bottom].map(|v| (v as f32 / k).round() as i32);
+        let hosts: Vec<(&Win, (i32, i32))> = st.real().filter_map(|w| { let (x, y) = w.offset?; Some((w, (w.at.x + x, w.at.y + y))) }).collect();
+        let (mut x, mut y) = hosts.iter().filter(|(w, _)| w.pid == pid).max_by_key(|(w, _)| w.z).map_or(((left + right - at.w) / 2, (top + bottom - at.h) / 2), |&(_, (x, y))| (x + STEP, y + STEP));
+        for _ in 0..hosts.len() {
+            if !hosts.iter().any(|&(_, (hx, hy))| (hx - x).abs() < 10 && (hy - y).abs() < 10) { break; }
+            (x, y) = (x + STEP, y + STEP);
+        }
+        (left.max(x.min(right - at.w)) - at.x, top.max(y.min(bottom - at.h)) - at.y)
     }
 
     fn window(&self, id: u64) -> Option<Win> { self.state().wins.get(&wid(id)?).cloned() }
@@ -543,11 +576,11 @@ mod tests {
     fn finds_free_title_points() {
         let target = window(1, 100, 100, 500, 400, 0);
         let free = |others: &[Win]| title_point(&target, others.iter(), (1920, 1080));
-        assert_eq!(free(&[]), Some((350, 108)));
+        assert_eq!(free(&[]), Some((350, 105)));
         assert_eq!(free(&[window(2, 0, 0, 1920, 1080, 1)]), None);
         let half = [window(2, 300, 100, 200, 400, 1)];
         let (x, y) = free(&half).unwrap();
-        assert!(!covered(half.iter(), 0, x, y) && covered(half.iter(), 0, 350, 108) && !covered(half.iter(), 1, 350, 108));
+        assert!(!covered(half.iter(), 0, x, y) && covered(half.iter(), 0, 350, 105) && !covered(half.iter(), 1, 350, 105));
     }
 
     #[test]

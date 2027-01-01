@@ -39,7 +39,7 @@ pub fn log(text: std::fmt::Arguments) {
 }
 
 /// What vm.toml says.
-struct Settings { cpus: u32, memory_mib: u64, disk: (PathBuf, String), opencore: (PathBuf, String), installer: Option<PathBuf>, stick: Option<PathBuf>, audio: bool, code: PathBuf, variables: PathBuf, size: (u16, u16), /// Pictures a second.
+struct Settings { cpus: u32, memory_mib: u64, disk: (PathBuf, String), opencore: (PathBuf, String), installer: Option<PathBuf>, stick: Option<PathBuf>, audio: bool, code: PathBuf, variables: PathBuf, size: (u16, u16), desktop: Option<(u16, u16)>, /// Pictures a second.
     rate: u32, network: Option<([u8; 6], u16)>, /// Draw with the PC's GPU; if not, macOS draws into the plain screen itself.
     gpu: bool, folder: PathBuf, trial: Option<Trial> }
 
@@ -54,7 +54,8 @@ impl Settings {
         let need = |table: &str, key: &str| t.text(table, key).map(|p| folder.join(p)).ok_or_else(|| format!("vm.toml has no {key}"));
         let number = |key: &str| t.number("", key).ok_or_else(|| format!("vm.toml has no {key}"));
         let format = |table: &str, key: &str, usual: &str| t.text(table, key).unwrap_or(usual).to_string();
-        let size = t.text("display", "resolution").and_then(|r| { let (w, h) = r.split_once('x')?; Some((w.parse().ok()?, h.parse().ok()?)) }).unwrap_or((1920, 1080));
+        let size = |key| t.text("display", key).and_then(|r| { let (w, h) = r.split_once('x')?; Some((w.parse().ok()?, h.parse().ok()?)) });
+        let (size, desktop) = (size("resolution").unwrap_or((1920, 1080)), size("app_desktop"));
         let rate = t.number("display", "refresh_rate").map_or(60, |n| n.clamp(30, 500) as u32);
         let gpu = match graphics::mode_of(&t) { graphics::GPU => true, graphics::COMPATIBLE => false, other => return Err(format!("vm.toml names unknown graphics: {other}")) };
         let trial = launch::is_trial(&t).then(|| Trial { gpu: t.text("trial", "gpu").unwrap_or("").into() });
@@ -66,7 +67,7 @@ impl Settings {
             Some((mac.and_then(|m| m.try_into().ok()).ok_or("vm.toml has no usable mac")?, port.ok_or("vm.toml has no ssh_port")?))
         } else { None };
         Ok(Settings { installer: t.text("q35", "installer").map(|p| folder.join(p)),
-            stick: qemu::drive_option(&t.list("", "extra_args"), "rwsmpayload", "dir"), audio: t.flag("audio", "enabled", true), gpu, folder: folder.into(), trial, network, cpus, memory_mib, disk: (need("", "disk")?, format("", "disk_format", "qcow2")), opencore: (need("q35", "opencore")?, format("q35", "opencore_format", "raw")), code: need("q35", "firmware_code")?, variables: need("q35", "firmware_vars")?, size, rate })
+            stick: qemu::drive_option(&t.list("", "extra_args"), "rwsmpayload", "dir"), audio: t.flag("audio", "enabled", true), gpu, folder: folder.into(), trial, network, cpus, memory_mib, disk: (need("", "disk")?, format("", "disk_format", "qcow2")), opencore: (need("q35", "opencore")?, format("q35", "opencore_format", "raw")), code: need("q35", "firmware_code")?, variables: need("q35", "firmware_vars")?, desktop, size, rate })
     }
 }
 
@@ -120,7 +121,7 @@ fn run(s: &Settings, renderer: Option<rwsm_gpu::render::Renderer>, ssh: Option<&
     root.add(0, 0, intel(0x29c0, 0x060000).with(0x40, &[0; 0xc0], &[0xff; 0xc0]));
     root.add(0x1f, 0, intel(0x2918, 0x060100).with(0x40, &[0; 0xc0], &[0xff; 0xc0]).with(0x0e, &[0x80], &[]));
     root.add(0x1f, 3, intel(0x2930, 0x0c0500));
-    let screen = screen::Screen::new(s.size, s.rate, frames.clone());
+    let screen = screen::Screen::new(s.size, s.desktop, s.rate, frames.clone());
     let display = screen.function(m);
     root.add(4, 0, display.clone());
     if let Some(renderer) = renderer {

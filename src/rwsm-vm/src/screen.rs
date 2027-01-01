@@ -10,7 +10,8 @@ use std::time::Duration;
 const MEMORY: u32 = frames::MEMORY as u32;
 
 /// What an app or a test can take a picture of.
-pub struct Screen { pub size: (u16, u16), /// Pictures a second that the graphics device offers. The plain screen has 60.
+pub struct Screen { pub size: (u16, u16), /// The large desktop that the service wants for app windows.
+    pub desktop: Option<(u16, u16)>, /// Pictures a second that the graphics device offers. The plain screen has 60.
     pub rate: u32, pub frames: Arc<Frames>, registers: Mutex<[u16; 11]>, edid: [u8; 128], /// The graphics device draws.
     left: AtomicBool }
 
@@ -24,12 +25,12 @@ const X: usize = 8;
 const Y: usize = 9;
 
 impl Screen {
-    pub fn new(size: (u16, u16), rate: u32, frames: Arc<Frames>) -> Arc<Screen> {
+    pub fn new(size: (u16, u16), desktop: Option<(u16, u16)>, rate: u32, frames: Arc<Frames>) -> Arc<Screen> {
         let mut registers = [0; 11];
         registers[0] = 0xb0c5;
         registers[10] = (MEMORY >> 16) as u16;
         frames.set_size(Size::default());
-        Arc::new(Screen { size, rate, frames, registers: Mutex::new(registers), edid: edid(size), left: AtomicBool::new(false) })
+        Arc::new(Screen { size, desktop, rate, frames, registers: Mutex::new(registers), edid: edid(size), left: AtomicBool::new(false) })
     }
 
     pub fn function(self: &Arc<Screen>, machine: &Arc<Machine>) -> Arc<Function> {

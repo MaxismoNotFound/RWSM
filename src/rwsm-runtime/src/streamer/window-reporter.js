@@ -1,8 +1,9 @@
 // Runs in macOS (osascript, over SSH) and reports the windows. Prints "S <width> <height> [menu bar height]"
-// once, "A 1" or "A 0" when Setup Assistant opens or closes, "C <base64>" when text is copied, "W <list>" when
+// at the start and when it changes the size, "A 1" or "A 0" when Setup Assistant opens or closes, "C <base64>" when text is copied, "W <list>" when
 // the windows change and now and then, else "K". Entries are wid|pid|layer|x|y|w|h|owner|bundle|parent,
 // separated by ';', the backmost first. "R" asks for a new reporter. Ends with the SSH session.
 ObjC.import('CoreGraphics'); ObjC.import('AppKit');
+ObjC.bindFunction('CGEventSourceSecondsSinceLastEventType', ['double', ['int', 'unsigned int']]);
 // Declared as returning an object, so the list can be released below: JXA never does, and the
 // reporter grew by ~200 MB an hour.
 ObjC.bindFunction('CGWindowListCopyWindowInfo', ['id', ['unsigned int', 'unsigned int']]);
@@ -31,6 +32,26 @@ try {
     return p;
   };
 } catch (e) {}
+// The display's size. Where the engine offers a large desktop (a graphics card), app windows get it, to be side by side;
+// Mac mode and Setup Assistant get the usual one. For this session: macOS starts with either.
+function resize(to) {
+  try {
+    ObjC.bindFunction('CGDisplayCopyAllDisplayModes', ['id', ['unsigned int', 'id']]);
+    ['Width', 'Height', 'PixelWidth'].forEach(function (n) { ObjC.bindFunction('CGDisplayModeGet' + n, ['unsigned long', ['id']]); });
+    ObjC.bindFunction('CGDisplayModeGetRefreshRate', ['double', ['id']]);
+    ObjC.bindFunction('CGBeginDisplayConfiguration', ['int', ['void *']]);
+    ObjC.bindFunction('CGConfigureDisplayWithDisplayMode', ['int', ['void *', 'unsigned int', 'id', 'id']]);
+    ObjC.bindFunction('CGCompleteDisplayConfiguration', ['int', ['void *', 'unsigned int']]);
+    var d = $.CGMainDisplayID(), all = $.CGDisplayCopyAllDisplayModes(d, $()), found = {}, c = Ref('void *');
+    for (var i = 0; i < all.count; i++) {   // each size comes with several rates
+      var m = all.objectAtIndex(i), w = $.CGDisplayModeGetWidth(m), name = w + "x" + $.CGDisplayModeGetHeight(m), hz = $.CGDisplayModeGetRefreshRate(m);
+      if ($.CGDisplayModeGetPixelWidth(m) == w && !(found[name] && found[name].hz >= hz)) found[name] = { mode: m, hz: hz };
+    }
+    var b = $.CGDisplayBounds(d).size;
+    if (!found[large] || !found[to] || b.width + "x" + b.height == to) return;
+    if ($.CGBeginDisplayConfiguration(c) == 0 && $.CGConfigureDisplayWithDisplayMode(c[0], d, found[to].mode, $()) == 0) $.CGCompleteDisplayConfiguration(c[0], 1);
+  } catch (e) {}
+}
 var so = $.NSFileHandle.fileHandleWithStandardOutput;
 function out(s) { so.writeData($(s + "\n").dataUsingEncoding($.NSUTF8StringEncoding)); }
 // The runtime's desktop is one flat colour. Nothing else is ever shown, and the host turns
@@ -52,7 +73,13 @@ if (!desktopMode) try {
 } catch (e) {}
 var f = $.NSScreen.mainScreen.frame, vf = $.NSScreen.mainScreen.visibleFrame;
 var mh = Math.round(f.size.height - (vf.origin.y + vf.size.height));
-out("S " + Math.round(f.size.width) + " " + Math.round(f.size.height) + (mh >= 18 && mh <= 44 ? " " + mh : ""));
+var screen;
+function useSize(to) {
+  resize(to);
+  screen = $.CGDisplayBounds($.CGMainDisplayID()).size;
+  out("S " + Math.round(screen.width) + " " + Math.round(screen.height) + (mh >= 18 && mh <= 44 ? " " + mh : ""));
+}
+useSize(desktopMode ? usual : large);
 var skip = {"Window Server":1,"Dock":1,"SystemUIServer":1,"Control Center":1,"Spotlight":1,
   "Notification Center":1,"NotificationCenter":1,"WindowManager":1,"Wallpaper":1,"loginwindow":1,
   "TextInputMenuAgent":1,"TextInputSwitcher":1,"universalAccessAuthWarn":1,"CursorUIViewService":1,
@@ -65,6 +92,9 @@ function bid(pid) {
   if (a && a.executableURL && !a.executableURL.isNil() && ObjC.unwrap(a.executableURL.lastPathComponent) === "talagentd") b = "__RWSM_RESTORE_PLACEHOLDER__";
   if (b) bundles[pid] = b; return b;
 }
+// Seconds since the last event of this kind: 1 and 3 are presses of the left and the right button.
+function since(kind) { return $.CGEventSourceSecondsSinceLastEventType(0, kind); }
+function count() { var a = $.CGWindowListCopyWindowInfo(1 | 16, 0), c = a.count; a.release; return c; }
 var last = "", n = 0, lastSetup = null, iter = 0;
 // The pasteboard's changeCount never changes in this process (no run loop takes its
 // notifications: Mac copies never reached Windows), so the text itself is compared,
@@ -94,13 +124,16 @@ while (true) {
     if (skip[o] || w.kCGWindowAlpha === 0 || (L >= 20 && w.kCGWindowAlpha < 0.95)) continue;
     var b = w.kCGWindowBounds;
     if (b.Width < 24 || b.Height < 16) continue;
-    if (b.Width > 2 * f.size.width || b.Height > 2 * f.size.height) continue;   // backdrops, not windows
+    if (b.Width > 2 * screen.width || b.Height > 2 * screen.height) continue;   // backdrops, not windows
     var bundle = bid(w.kCGWindowOwnerPID);
     if (bundle === "__RWSM_RESTORE_PLACEHOLDER__") continue; // frozen session previews are not app windows
     r.push([w.kCGWindowNumber, w.kCGWindowOwnerPID, L, Math.round(b.X), Math.round(b.Y),
             Math.round(b.Width), Math.round(b.Height), o.replace(/[|;]/g, " "), bundle].join("|"));
   }
-  if (setup !== lastSetup) { out("A " + (setup ? "1" : "0")); lastSetup = setup; }
+  if (setup !== lastSetup) {
+    if (setup || lastSetup) useSize(setup || desktopMode ? usual : large);
+    out("A " + (setup ? "1" : "0")); lastSetup = setup;
+  }
   var s = r.join(";");
   if (s != last || ++n % 80 == 0) {
     last = s;
@@ -110,5 +143,12 @@ while (true) {
   // CGWindowListCopyWindowInfo's arrays are never freed in JXA (~3.5 MB a minute): hand over to
   // a fresh reporter every 10 minutes. RWSM starts the next one without dropping any window.
   if (++iter >= 12000) { out("R"); break; }
-  delay(0.05);
+  // 50 ms to the next list, but a click can open a menu: until something new is there, macOS's windows are only counted then,
+  // again and again. Nothing of this while nobody uses the Mac.
+  var until = Date.now() + 50, before = l.length;
+  if (since(4294967295) > 3) delay(0.05);
+  else while (Date.now() < until) {
+    if (Math.min(since(1), since(3)) < 0.3 && count() > before) break;
+    delay(0.003);
+  }
 }

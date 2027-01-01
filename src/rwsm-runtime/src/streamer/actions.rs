@@ -143,7 +143,7 @@ impl Streamer {
         while self.running() {
             ms(40);
             if self.desktop_mode() { continue; }   // that shows macOS's own menu bar
-            if since(last_fit) > 1000 { last_fit = win::ticks(); self.fit_windows(); }
+            if self.state().large { self.separate(); } else if since(last_fit) > 1000 { last_fit = win::ticks(); self.fit_windows(); }
             let focused = self.focused.load(Relaxed);
             let k = self.compositor.scale();
             let mut p = POINT::default();
@@ -247,6 +247,7 @@ impl Events for Streamer {
 
     fn key(&self, id: u64, vk: u32, down: bool, repeat: bool) {
         let Some(name) = wid(id).and_then(|_| qcode(vk)) else { return };
+        for _ in 0..200 { if !self.command_held.load(Relaxed) { break; } ms(5); }   // or a W would close the window
         // macOS repeats held keys itself: with Windows' repeats too, a held arrow ran on after its release.
         if down && repeat && lock(&self.held).keys.contains_key(name) { return; }
         self.release(false, Some(name), None);
@@ -331,6 +332,7 @@ impl Events for Streamer {
     fn hit_test(&self, id: u64, x: i32, y: i32) -> i32 {
         let Some(w) = self.window(id).filter(|w| w.wid != DESKTOP && w.at.w > 0 && w.at.h > 0) else { return HTCLIENT as i32 };
         let Some(f) = lock(&self.frames).get(&w.wid).cloned() else { return HTCLIENT as i32 };
+        let f = lock(&f);
         let px = (x * f.w as i32 / w.at.w).clamp(0, f.w as i32 - 1);
         let py = (y * f.h as i32 / w.at.h).clamp(0, f.h as i32 - 1);
         if !w.is_app() { return HTCLIENT as i32; }
@@ -417,7 +419,7 @@ mod tests {
     fn moves_by_the_title_bar() {
         let s = streamer();
         assert_eq!(s.hit_test(ID, 49, 26), HTCLIENT as i32);   // no picture yet
-        lock(&s.frames).insert(1, Arc::new(Frame { w: 500, h: 400, px: [240, 240, 240, 255].repeat(500 * 400) }));
+        lock(&s.frames).insert(1, Arc::new(Mutex::new(Frame { w: 500, h: 400, px: [240, 240, 240, 255].repeat(500 * 400) })));
         assert_eq!([(49, 26), (72, 26), (20, 26), (200, 10), (200, 40), (200, 60), (495, 10)].map(|(x, y)| s.hit_test(ID, x, y) as u32),
             [HTMINBUTTON, HTMAXBUTTON, HTCLIENT, HTCAPTION, HTCAPTION, HTCLIENT, HTCLIENT]);
         s.moved(ID, 300, 50);
