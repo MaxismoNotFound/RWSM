@@ -94,6 +94,12 @@ pub fn panel(content: impl Into<View>) -> View {
     Border::new().background(ThemeBrush::CardBackground).border_brush(ThemeBrush::CardStroke).border_thickness(1.0).corner_radius(8.0).content(content).into()
 }
 
+/// For a copy of RWSM that is only its programs.
+pub fn incomplete() -> Option<View> {
+    static COMPLETE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| rwsm_runtime::paths::complete(rwsm_runtime::paths::root()));
+    (!*COMPLETE).then(|| notice(InfoBarSeverity::Error, rwsm_runtime::paths::INCOMPLETE))
+}
+
 pub fn notice(severity: InfoBarSeverity, s: &str) -> View {
     InfoBar::new().severity(severity).message(tr(s)).is_open(true).is_closable(false).into()
 }

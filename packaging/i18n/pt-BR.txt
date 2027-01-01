@@ -232,3 +232,65 @@ d12|$1 apps
 220|Os gráficos compatíveis estão ativados porque o Windows não tem um driver Vulkan para a placa gráfica deste PC. Instale o driver gráfico mais recente e ative a aceleração por GPU novamente.
 221|Os gráficos compatíveis estão ativados porque o driver gráfico do PC falhou. Instale o driver gráfico mais recente e ative a aceleração por GPU novamente.
 222|Para conectar dispositivos USB ao macOS, instale o UsbDk (github.com/daynix/UsbDk) no Windows e reinicie-o.
+223|Seu Mac: aparência, desempenho, senha e armazenamento.
+224|Aparência
+225|Desempenho
+226|Núcleos de CPU
+227|Senha e armazenamento
+228|Suas alterações são salvas e aplicadas quando o macOS voltar a ser executado.
+229|O macOS não está em execução
+230|O macOS não aceitou a mudança.
+231|Automático
+232|Escuro
+233|Liquid Glass
+234|Transparente
+235|Colorido
+236|O RWSM reduz a transparência para poupar a placa gráfica, o que esconde o vidro. Para vê-lo, desative Reduzir transparência no macOS: Ajustes do Sistema > Acessibilidade > Tela.
+237|Cor de destaque
+238|Multicolorido
+239|Azul
+240|Roxo
+241|Rosa
+242|Vermelho
+243|Laranja
+244|Amarelo
+245|Verde
+246|Grafite
+247|Estilo de ícones e widgets
+248|Como os ícones de apps e os widgets aparecem no macOS.
+249|Padrão
+250|Tamanho dos ícones da barra lateral
+251|No Finder e em outros apps com barra lateral.
+252|Pequeno
+253|Médio
+254|Grande
+255|Mostrar barras de rolagem
+256|Nos apps do Mac.
+257|Automaticamente
+258|Ao rolar
+259|Sempre
+260|Papel de parede
+261|Escolher uma imagem…
+262|A imagem na mesa do Mac.
+263|Aparece no modo Mac. As janelas dos apps têm um fundo liso.
+264|Sobre o RWSM
+265|Versão
+266|Gráficos
+267|Este PC
+268|Pasta do RWSM
+269|Não foi possível abrir a pasta.
+270|Código aberto
+271|O macOS pertence à Apple; o RWSM é independente da Apple e da Microsoft.
+272|Licenças
+273|Esta cópia do RWSM está incompleta: faltam arquivos necessários. Instale o RWSM com o programa de instalação ou extraia o ZIP inteiro, não só os programas.
+274|O RWSM não conseguiu salvar a configuração.
+275|Atalhos na Área de Trabalho
+276|Se um app do Mac que você instala também ganha um atalho na Área de Trabalho. No menu Iniciar ele sempre está.
+277|Perguntar
+278|Nunca
+279|Reduzir transparência
+280|Fundos sólidos em vez de translúcidos, o que poupa a placa gráfica. Os apps do Mac abertos mudam quando você os reabre.
+281|Reduzir transparência está ativado, o que esconde o vidro. Desative abaixo para vê-lo.
+282|Mesa rápida
+283|Adicionando ao menu Iniciar
+d13|Adicionar um atalho na Área de Trabalho para $1?

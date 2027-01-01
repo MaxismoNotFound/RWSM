@@ -96,7 +96,7 @@ pub fn start_failure(out: &str, otherwise: &str) -> String {
     } else if has("Windows' hypervisor: ") {
         "Windows refused to create the virtual CPU. Turn on virtualization (Intel VT-x / AMD SVM) in the BIOS, make sure Windows Hypervisor Platform is on and Windows is up to date, then restart and try again."
     } else if has("Windows has no ") {
-        "Windows didn't have enough free memory to start macOS. Close other programs or lower the memory in Settings > Resources, then try again."
+        "Windows didn't have enough free memory to start macOS. Close other programs or lower the memory in Settings > macOS, then try again."
     } else { otherwise };
     text.to_string() + &nested_note()
 }

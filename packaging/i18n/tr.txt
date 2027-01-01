@@ -232,3 +232,65 @@ d12|$1 uygulama
 220|Windows'ta bu bilgisayarın grafikleri için Vulkan sürücüsü olmadığından uyumlu grafikler açık. En yeni grafik sürücüsünü yükleyin, ardından GPU hızlandırmasını yeniden açın.
 221|Bilgisayarın grafik sürücüsü çöktüğü için uyumlu grafikler açık. En yeni grafik sürücüsünü yükleyin, ardından GPU hızlandırmasını yeniden açın.
 222|USB aygıtlarını macOS'e bağlamak için Windows'a UsbDk (github.com/daynix/UsbDk) yükleyin ve Windows'u yeniden başlatın.
+223|Mac'iniz: görünüm, performans, parola ve depolama.
+224|Görünüm
+225|Performans
+226|İşlemci çekirdekleri
+227|Parola ve depolama
+228|Değişiklikleriniz kaydedilir ve macOS yeniden çalıştığında uygulanır.
+229|macOS çalışmıyor
+230|macOS değişikliği uygulamadı.
+231|Otomatik
+232|Koyu
+233|Liquid Glass
+234|Saydam
+235|Renkli
+236|RWSM grafik yükünü azaltmak için saydamlığı düşürür; bu yüzden cam efekti görünmez. Görmek için macOS'te Saydamlığı Azalt seçeneğini kapatın: Sistem Ayarları > Erişilebilirlik > Ekran.
+237|Vurgu rengi
+238|Çok renkli
+239|Mavi
+240|Mor
+241|Pembe
+242|Kırmızı
+243|Turuncu
+244|Sarı
+245|Yeşil
+246|Grafit
+247|Simge ve araç takımı stili
+248|Uygulama simgeleri ve araç takımlarının macOS'teki görünümü.
+249|Varsayılan
+250|Kenar çubuğu simge boyutu
+251|Finder ve kenar çubuğu olan diğer uygulamalarda.
+252|Küçük
+253|Orta
+254|Büyük
+255|Kaydırma çubuklarını göster
+256|Mac uygulamalarında.
+257|Otomatik olarak
+258|Kaydırırken
+259|Her zaman
+260|Duvar kâğıdı
+261|Resim seç…
+262|Mac masaüstündeki resim.
+263|Mac modunda görünür. Uygulama pencerelerinin arka planı düzdür.
+264|RWSM hakkında
+265|Sürüm
+266|Grafik
+267|Bu bilgisayar
+268|RWSM klasörü
+269|Klasör açılamadı.
+270|Açık kaynak
+271|macOS Apple'a aittir; RWSM, Apple ve Microsoft'tan bağımsızdır.
+272|Lisanslar
+273|Bu RWSM kopyası eksik: gereken dosyalar yok. RWSM’yi kurulum programıyla yükleyin veya yalnızca programları değil, ZIP’in tamamını açın.
+274|RWSM ayarı kaydedemedi.
+275|Masaüstü kısayolları
+276|Yüklediğiniz bir Mac uygulamasının masaüstünde de kısayolu olup olmayacağı. Başlat menüsünde her zaman bulunur.
+277|Sor
+278|Asla
+279|Saydamlığı Azalt
+280|Saydam yerine düz arka planlar, grafik yükünü azaltır. Açık Mac uygulamaları yeniden açıldığında değişir.
+281|Saydamlığı Azalt açık olduğu için cam efekti görünmüyor. Görmek için aşağıdan kapatın.
+282|Hızlı masaüstü
+283|Başlat menüsüne ekleniyor
+d13|$1 için masaüstüne kısayol eklensin mi?

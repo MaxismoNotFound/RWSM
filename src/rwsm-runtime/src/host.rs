@@ -248,8 +248,10 @@ pub fn virtual_machine() -> Option<&'static str> {
     PRODUCTS.iter().find(|(mark, _)| id.contains(mark)).map(|&(_, product)| product)
 }
 
-/// What is free for this user where this folder is, and the drive's size, in bytes. None when it can't be read.
+/// What is free for this user where this folder is, or will be, and the drive's size, in bytes. None when it can't be read.
 pub fn disk_space(folder: &Path) -> Option<(u64, u64)> {
+    // Setup asks before it makes macOS's folder.
+    let folder = folder.ancestors().find(|p| p.exists())?;
     let (mut free, mut size) = (0, 0);
     (unsafe { GetDiskFreeSpaceExW(win::wide(folder).as_ptr(), &mut free, &mut size, null_mut()) } != 0).then_some((free, size))
 }

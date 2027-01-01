@@ -25,6 +25,17 @@ pub fn root() -> &'static Path {
     &ROOT
 }
 
+/// What RWSM says when its programs were copied somewhere without the files that go with them.
+pub const INCOMPLETE: &str = "This copy of RWSM is incomplete: files it needs are missing. Install RWSM with its setup program, or unpack the whole ZIP, not just its programs.";
+
+/// The scripts that RWSM copies into macOS are there. Setting up macOS and adding apps need them.
+pub fn has_scripts(root: &Path) -> bool {
+    ["agent\\rwsm-install.sh", "provision\\rwsm-stage-installer.sh"].iter().all(|file| root.join("src\\rwsm-guest").join(file).exists())
+}
+
+/// All files that a release has besides its programs.
+pub fn complete(root: &Path) -> bool { has_scripts(root) && crate::vm::kexts(root).is_ok() }
+
 /// A file in runtime\config, where RWSM keeps what it knows between starts.
 pub fn config(root: &Path, name: &str) -> PathBuf { root.join("runtime\\config").join(name) }
 

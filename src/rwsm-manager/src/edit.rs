@@ -75,12 +75,23 @@ pub fn sort<T>(order: &[String], tiles: &mut [T], keys: impl Fn(&T) -> Vec<Strin
 pub fn drop_tile(a: &mut App, cx: &Cx, from: usize, to: usize) {
     a.lib.edit.settle = Some((from, to));
     a.after(cx, SETTLE, SLIDE.as_millis() as u64, |a, cx| {
-        if let Some((from, to)) = a.lib.edit.settle.take() { move_tile(a, cx, from, to); }
+        if let Some((from, to)) = a.lib.edit.settle.take() {
+            if from >= folders::INSIDE { folders::move_inside(a, cx, from - folders::INSIDE, to - folders::INSIDE); }
+            else { move_tile(a, cx, from, to); }
+        }
     });
 }
 
+/// `new` in that order; what it doesn't name, such as the apps in the System Apps folder, keeps its own.
+pub fn remember(order: &mut Vec<String>, new: Vec<String>) {
+    order.retain(|k| !new.contains(k));
+    let rest = std::mem::replace(order, new);
+    order.extend(rest);
+}
+
 pub fn move_tile(a: &mut App, cx: &Cx, from: usize, to: usize) {
-    a.lib.edit.order = moved(crate::library::shelf_keys(&a.lib), from, to);
+    let new = moved(crate::library::shelf_keys(&a.lib), from, to);
+    remember(&mut a.lib.edit.order, new);
     folders::save(a, cx);
 }
 
@@ -106,5 +117,8 @@ mod tests {
         let mut tiles = vec!["new", "a", "cd", "system"];
         sort(&order, &mut tiles, |t| if *t == "cd" { names(&["d", "c"]) } else { names(&[t]) });
         assert_eq!(tiles, ["system", "a", "cd", "new"]);
+        let mut order = names(&["x", "a", "b"]);
+        remember(&mut order, names(&["b", "a"]));
+        assert_eq!(order, names(&["b", "a", "x"]));
     }
 }

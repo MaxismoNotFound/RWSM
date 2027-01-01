@@ -81,7 +81,7 @@ pub fn view(a: &App, cx: &mut Vx) -> View {
             foot(vec![accent(cx, "Open RWSM", |a, c| a.go(c, Page::Library)).element_ref(&a.focus).into()]),
         ],
     };
-    let page = ScrollViewer::new().content(ui::column(12.0, page).width((a.width - 300.0 - 112.0).clamp(400.0, 720.0)).horizontal_alignment(HorizontalAlignment::Left).margin(Thickness::new(48.0, 28.0, 48.0, 32.0)));
+    let page = ScrollViewer::new().content(ui::column(12.0, ui::incomplete().into_iter().chain(page).collect()).width((a.width - 300.0 - 112.0).clamp(400.0, 720.0)).horizontal_alignment(HorizontalAlignment::Left).margin(Thickness::new(48.0, 28.0, 48.0, 32.0)));
     Grid::new().columns([GridLength::Pixel(300.0), GridLength::STAR]).children((
         Border::new().background(ThemeBrush::CardBackground).padding(Thickness::new(28.0, 16.0, 28.0, 24.0)).content(rail),
         // Its own for each step, so a step opens at its top.

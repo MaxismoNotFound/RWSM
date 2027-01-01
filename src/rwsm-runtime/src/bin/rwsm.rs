@@ -113,24 +113,25 @@ fn inspect(path: &str) -> Outcome {
     Ok(())
 }
 
-fn link(app: &App) -> Option<String> {
+fn link(app: &App, on_desktop: bool) -> Option<String> {
     let icon = shell::icon_file(&app.id);
     if let (false, Some(icns)) = (icon.exists(), &app.icon_path) { let _ = shell::icns_to_ico(icns, &icon); }
-    shell::create_shortcuts(&app.name, &app.id).map(|link| link.display().to_string())
+    shell::create_shortcuts(&app.name, &app.id, on_desktop || shell::desktop_choice() == "always").map(|link| link.display().to_string())
 }
 
 fn import(path: &str) -> Outcome {
     let app = Registry::default().import(path)?;
     let _ = std::fs::remove_file(shell::icon_file(&app.id));   // the new version's own
     println!("Imported: {} ({}) [{}]", app.name, app.id, app.arch.name());
-    println!("Start Menu: {}", link(&app).ok_or("the shortcuts couldn't be made")?);
+    println!("Start Menu: {}", link(&app, false).ok_or("the shortcuts couldn't be made")?);
     Ok(())
 }
 
 fn relink() {
     for app in Registry::default().apps() {
+        let on_desktop = shell::on_desktop(&app.name, &app.id);
         shell::remove_shortcuts(&app.name, &app.id);
-        match link(app) {
+        match link(app, on_desktop) {
             Some(link) => println!("linked  {}  {link}", app.name),
             None => println!("FAILED  {}", app.name),
         }

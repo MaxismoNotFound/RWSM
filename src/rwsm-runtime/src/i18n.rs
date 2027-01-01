@@ -1,9 +1,12 @@
 //! English is the source; the other languages translate its strings (packaging/i18n: keys.json has the
 //! English texts and zh.json the Chinese ones; <language>.txt has "N|text" lines, and "dN|text" for texts with a value in them).
+//! The window and the service's own dialogs use it.
+use crate::win::{self, wide};
 use serde_json::Value;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
 
 pub const LANGS: [(&str, &str); 13] = [
     ("en", "English"), ("zh-CN", "简体中文"), ("hr", "Hrvatski"), ("de", "Deutsch"), ("es", "Español"), ("fr", "Français"),
@@ -82,6 +85,29 @@ pub fn tr(text: &str) -> String {
 
 pub fn locale() -> usize { LOCALE.get() }
 pub fn set_locale(index: usize) { LOCALE.set(index); }
+
+/// This thread speaks what was picked in the window, else what Windows speaks.
+pub fn use_users_language() {
+    let saved = win::reg_string(HKEY_CURRENT_USER, "Software\\RWSM", "Language").unwrap_or_default();
+    set_locale(choose(&saved, &windows_languages()));
+}
+
+/// The window's language, once picked there.
+pub fn save_language(code: &str) {
+    let value = wide(code);
+    unsafe {
+        RegSetKeyValueW(HKEY_CURRENT_USER, wide("Software\\RWSM").as_ptr(), wide("Language").as_ptr(), REG_SZ,
+                        value.as_ptr() as _, (value.len() * 2) as u32);
+    }
+}
+
+fn windows_languages() -> Vec<String> {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let (mut count, mut len, mut buf) = (0, 512u32, [0u16; 512]);
+    let ok = unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buf.as_mut_ptr(), &mut len) };
+    if ok == 0 { return Vec::new(); }
+    String::from_utf16_lossy(&buf).split('\0').filter(|s| !s.is_empty()).map(String::from).collect()
+}
 
 /// The saved choice, else Windows' display languages in order: exact (pt-BR), then by language
 /// (de-AT -> de, zh-TW -> zh-CN, pt-PT -> pt-BR), else English.

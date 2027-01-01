@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod graphics;
 pub mod guest;
 pub mod host;
+pub mod i18n;
 pub mod installer;
 pub mod log;
 pub mod metal;

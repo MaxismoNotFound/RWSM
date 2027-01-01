@@ -117,6 +117,8 @@ pub struct State {
 struct Icon { picture: Option<EncodedImage>, registered: bool, tries: usize, next: Option<Instant>, asked: bool }
 
 impl State {
+    /// Runtime answers still on their way are no longer wanted.
+    pub fn forget_pending(&mut self) { self.runtime_seq += 1; }
     pub fn awake(&self) -> bool { AWAKE.contains(&self.runtime.as_str()) }
     /// The nth tile: of the shelf, or from folders::INSIDE of the open folder.
     pub fn tile(&self, n: usize) -> ElementRef {
@@ -144,13 +146,19 @@ pub fn shelf(a: &Window, cx: &mut Vx) -> View {
         ui::column(2.0, vec![ui::title("RWSM").into(), ui::line(8.0, line).into()]).grid_column(1).vertical_alignment(VerticalAlignment::Center),
         Border::new().grid_column(2).vertical_alignment(VerticalAlignment::Center).content(power.is_enabled(can).tooltip(tr(if awake { "Shut down" } else { "Wake" }))),
         ui::line(12.0, vec![
-            ui::icon_button(cx, "\u{E7F4}", "Mac mode", mac_mode).is_enabled(idle && s.runtime != "not_installed").tooltip(tr("Mac mode")),
+            ui::line(4.0, vec![
+                ui::icon_button(cx, "\u{E7F4}", "Quick desktop", mac_mode).is_enabled(idle && s.runtime != "not_installed").tooltip(tr("Quick desktop")),
+                settings::mac_mode_toggle(a, cx).is_enabled(idle && s.runtime != "not_installed").vertical_alignment(VerticalAlignment::Center).tooltip(tr("Mac mode")),
+            ]).into(),
             ui::accent(cx, "Install an app", |_, c| add_app(c)).is_enabled(idle).tooltip(tr("or drop a file")),
             ui::icon_button(cx, "\u{E713}", "Settings", |a, c| a.go(c, Page::Settings)).is_enabled(idle).element_ref(&a.focus).tooltip(tr("Settings")),
         ]).grid_column(4).vertical_alignment(VerticalAlignment::Center),
     ));
+    let mut top = vec![head.into()];
+    top.extend(ui::incomplete());
+    if s.unknown_driver { top.push(ui::notice(InfoBarSeverity::Warning, settings::UNKNOWN_DRIVER)); }
     let band = Border::new().background(ThemeBrush::CardBackground).border_brush(ThemeBrush::CardStroke).border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0))
-        .padding(Thickness::xy(24.0, 18.0)).content(if s.unknown_driver { ui::column(12.0, vec![head.into(), ui::notice(InfoBarSeverity::Warning, settings::UNKNOWN_DRIVER)]).into() } else { View::from(head) });
+        .padding(Thickness::xy(24.0, 18.0)).content(ui::column(12.0, top));
     let mut names = vec![ui::title("Apps").font_size(20.0).into()];
     let count = s.apps.iter().filter(|a| !in_system(s, &a.id) && !hidden(s, &a.id)).count();
     if count > 0 { names.push(ui::soft(&count.to_string()).font_size(14.0).margin(Thickness::new(0.0, 0.0, 0.0, 2.0)).vertical_alignment(VerticalAlignment::Bottom).into()); }
@@ -195,6 +203,7 @@ pub fn columns(width: f64) -> usize { ((width - 48.0) / TILE.0).max(1.0) as usiz
 pub fn tiles(a: &Window, cx: &Vx, tiles: Vec<Tile>, base: usize, cols: usize) -> View {
     let s = &a.lib;
     let (count, inside) = (tiles.len(), base == folders::INSIDE);
+    let in_hidden = inside && s.open.as_ref().is_some_and(|o| o.which == Which::Hidden);
     let views: Vec<KeyedView> = tiles.into_iter().enumerate().map(|(i, t)| {
         let keys = cx.sender();
         let editing = s.edit.on;
@@ -206,15 +215,18 @@ pub fn tiles(a: &Window, cx: &Vx, tiles: Vec<Tile>, base: usize, cols: usize) ->
         let frame = Border::new().translation(x, y).opacity(opacity).wiggle(tilt, pace);
         let frame = if slides { frame.translation_transition(edit::SLIDE) } else { frame };
         let mut layers = vec![tile(a, cx, base + i, &t)];
-        if editing { layers.extend(badge(cx, &t, inside && s.open.as_ref().is_some_and(|o| o.which == Which::Hidden))); }
+        if editing { layers.extend(badge(cx, &t, in_hidden)); }
         let view = frame.on_preview_key_down(RoutedCallback::new(move |k: KeyEventInfo| {
             let step = match k.key { VirtualKey::LEFT => (-1, 0), VirtualKey::RIGHT => (1, 0), VirtualKey::UP => (0, -1), VirtualKey::DOWN => (0, 1), _ => return false };
             // In edit mode, Ctrl+arrows move the tile itself.
-            let carry = editing && !inside && k.modifiers == InputModifiers::CONTROL;
+            let carry = editing && !in_hidden && k.modifiers == InputModifiers::CONTROL;
             (carry || k.modifiers == InputModifiers::NONE) && keys.send(Msg::new(move |a, c| {
                 let to = i as isize + step.0 + step.1 * cols as isize;
                 if !(0..count as isize).contains(&to) { return; }
-                if carry { edit::move_tile(a, c, i, to as usize); a.focus_page(c, move |a| a.lib.tile(to as usize)); }
+                if carry {
+                    if inside { folders::move_inside(a, c, i, to as usize); } else { edit::move_tile(a, c, i, to as usize); }
+                    a.focus_page(c, move |a| a.lib.tile(base + to as usize));
+                }
                 else { _ = a.lib.tile(base + to as usize).request_focus(); }
             }))
         })).content(Grid::new().children(layers));
@@ -225,9 +237,11 @@ pub fn tiles(a: &Window, cx: &Vx, tiles: Vec<Tile>, base: usize, cols: usize) ->
 }
 
 /// The round button on a tile's corner in edit mode: hides an app, or in the hidden apps brings it back.
+/// On a folder of the user's it deletes the folder.
 fn badge(cx: &Vx, t: &Tile, back: bool) -> Option<View> {
-    if !hideable(t) { return None; }
-    let (name, glyph) = if back { ("Show again", "\u{E710}") } else { ("Hide", "\u{E738}") };
+    let folder = if let What::Mine(n) = t.what { Some(n) } else { None };
+    if folder.is_none() && !hideable(t) { return None; }
+    let (name, glyph) = if folder.is_some() { ("Delete folder", "\u{E74D}") } else if back { ("Show again", "\u{E710}") } else { ("Hide", "\u{E738}") };
     let id = t.id.clone();
     let dot = Border::new().width(22.0).height(22.0).corner_radius(11.0).background(Color::rgb(142, 142, 147))
         .content(FontIcon::new().glyph(glyph).font_size(10.0).foreground(Color::rgb(255, 255, 255))
@@ -235,7 +249,10 @@ fn badge(cx: &Vx, t: &Tile, back: bool) -> Option<View> {
     Some(Button::new().style(ButtonStyle::Subtle).padding(0.0).min_width(0.0).min_height(0.0).margin(Thickness::new(26.0, 6.0, 0.0, 0.0))
         .horizontal_alignment(HorizontalAlignment::Left).vertical_alignment(VerticalAlignment::Top)
         .automation_name(format!("{} {}", tr(name), t.name)).content(dot)
-        .on_click(cx.callback(move |()| { let id = id.clone(); Msg::new(move |a, c| set_hidden(a, c, &id, !back)) })).into())
+        .on_click(cx.callback(move |()| { let id = id.clone(); Msg::new(move |a, c| match folder {
+            Some(n) => folders::delete(a, c, n),
+            None => set_hidden(a, c, &id, !back),
+        }) })).into())
 }
 
 /// An app, or one that's offered. Folders stay.
@@ -299,9 +316,7 @@ fn with_menu(s: &State, cx: &Vx, view: View, t: Tile, n: usize, inside: bool) ->
                 folders::save(a, c);
             }
             (Some("new"), _) => { folders::create(&mut a.lib.folders, &[&t.id]); folders::save(a, c); }
-            (Some("delete"), _) => if let What::Mine(f) = t.what {
-                if f < a.lib.folders.len() { a.lib.folders.remove(f); folders::save(a, c); }
-            },
+            (Some("delete"), _) => if let What::Mine(f) = t.what { folders::delete(a, c, f); },
             (_, Some(f)) => { folders::put(&mut a.lib.folders, &t.id, Some(f)); folders::save(a, c); }
             _ => {}
         })
@@ -341,7 +356,9 @@ fn tile(a: &Window, cx: &Vx, n: usize, t: &Tile) -> View {
     ]).vertical_alignment(VerticalAlignment::Center).into();
     let shelf = n < folders::INSIDE;
     let drags = matches!(t.what, What::App | What::Mine(_) | What::System) || s.edit.on && matches!(t.what, What::Suggest(_));
-    let content = if shelf && drags { folders::draggable(a, cx, n, t, content) } else { content };
+    // In edit mode the apps in a folder are dragged too.
+    let drags = if shelf { drags } else { s.edit.on && s.open.as_ref().is_some_and(|o| o.which != Which::Hidden) };
+    let content = if drags { folders::draggable(a, cx, n, t, content) } else { content };
     let button = Button::new().style(ButtonStyle::Subtle).width(TILE.0 - 8.0).height(TILE.1 - 8.0).padding(0.0).element_ref(&s.tile(n))
         .is_enabled(!shelf || s.open.is_none())
         .automation_name(if t.note.is_empty() { t.name.clone() } else { format!("{}, {}", t.name, t.note) })
@@ -442,6 +459,7 @@ pub fn folder_tiles(s: &State, which: Which) -> Vec<Tile> {
         }).chain(s.system.added.iter().filter(|id| !comes_with_macos(id)).filter_map(|id| s.apps.iter().find(|a| &a.id == id)).map(|a| app_tile(s, a))).collect(),
     };
     tiles.retain(|t| !hidden(s, &t.id));
+    if which == Which::System { edit::sort(&s.edit.order, &mut tiles, |t| vec![t.id.clone()]); }
     tiles
 }
 
@@ -670,6 +688,7 @@ pub fn refresh_runtime(a: &mut Window, cx: &Cx) {
         let Some((vm, setup, windows)) = r else { s.runtime = "unknown".into(); return };
         s.runtime = vm.s("state").into();
         s.macos = vm.s("macos").into();
+        settings::mac_mode_is(&mut a.set, vm.b("desktop_mode"));
         s.unknown_driver = vm.s("graphics_fallback") == "unknown-driver";
         s.setup = Some((setup.b("busy"), setup.s("state").into(), setup.n("percent")));
         s.running = windows.as_array().map(|a| a.iter().map(|w| w.s("title").to_string()).collect()).unwrap_or_default();
@@ -750,6 +769,9 @@ mod tests {
         assert_eq!(shelf_tiles(&s)[0].id, "com.apple.Notes");
         let inside = folder_tiles(&s, Which::System);
         assert_eq!((inside.len(), inside[37].id.as_str()), (38, "org.x"));
+        // The user's order counts in there too.
+        edit::remember(&mut s.edit.order, vec!["org.x".into()]);
+        assert_eq!(folder_tiles(&s, Which::System)[0].id, "org.x");
     }
 
     #[test]

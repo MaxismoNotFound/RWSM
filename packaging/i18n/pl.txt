@@ -232,3 +232,65 @@ d12|Aplikacje: $1
 220|Zgodna grafika jest włączona, ponieważ system Windows nie ma sterownika Vulkan dla grafiki tego komputera. Zainstaluj najnowszy sterownik graficzny, a potem włącz ponownie akcelerację GPU.
 221|Zgodna grafika jest włączona, ponieważ sterownik graficzny komputera uległ awarii. Zainstaluj najnowszy sterownik graficzny, a potem włącz ponownie akcelerację GPU.
 222|Aby podłączać urządzenia USB do macOS, zainstaluj UsbDk (github.com/daynix/UsbDk) w systemie Windows i uruchom go ponownie.
+223|Twój Mac: wygląd, wydajność, hasło i pamięć.
+224|Wygląd
+225|Wydajność
+226|Rdzenie procesora
+227|Hasło i pamięć
+228|Zmiany są zapisywane i zostaną zastosowane, gdy macOS będzie znów działać.
+229|macOS nie działa
+230|macOS nie przyjął zmiany.
+231|Automatyczny
+232|Ciemny
+233|Liquid Glass
+234|Przezroczyste
+235|Barwione
+236|RWSM ogranicza przezroczystość, aby oszczędzać grafikę, przez co szkła nie widać. Aby je zobaczyć, wyłącz w macOS opcję Zredukuj przezroczystość: Ustawienia systemowe > Dostępność > Monitor.
+237|Kolor akcentu
+238|Wielokolorowy
+239|Niebieski
+240|Fioletowy
+241|Różowy
+242|Czerwony
+243|Pomarańczowy
+244|Żółty
+245|Zielony
+246|Grafitowy
+247|Styl ikon i widżetów
+248|Wygląd ikon aplikacji i widżetów w macOS.
+249|Domyślny
+250|Rozmiar ikon paska bocznego
+251|W Finderze i innych aplikacjach z paskiem bocznym.
+252|Małe
+253|Średnie
+254|Duże
+255|Pokazuj paski przewijania
+256|W aplikacjach Maca.
+257|Automatycznie
+258|Podczas przewijania
+259|Zawsze
+260|Tapeta
+261|Wybierz obraz…
+262|Obraz na biurku Maca.
+263|Widoczna w trybie Mac. Okna aplikacji mają jednolite tło.
+264|O programie RWSM
+265|Wersja
+266|Grafika
+267|Ten komputer
+268|Folder RWSM
+269|Nie można otworzyć folderu.
+270|Otwarte oprogramowanie
+271|macOS należy do Apple; RWSM jest niezależny od Apple i Microsoftu.
+272|Licencje
+273|Ta kopia RWSM jest niekompletna: brakuje potrzebnych plików. Zainstaluj RWSM programem instalacyjnym albo rozpakuj całe archiwum ZIP, nie tylko programy.
+274|RWSM nie mógł zapisać ustawienia.
+275|Skróty na pulpicie
+276|Czy instalowana aplikacja Maca dostaje też skrót na pulpicie. W menu Start jest zawsze.
+277|Pytaj
+278|Nigdy
+279|Zredukuj przezroczystość
+280|Pełne tła zamiast przezroczystych, co oszczędza grafikę. Otwarte aplikacje Maca zmienią się po ponownym otwarciu.
+281|Zredukuj przezroczystość jest włączone, przez co szkła nie widać. Wyłącz je poniżej, aby je zobaczyć.
+282|Szybkie biurko
+283|Dodawanie do menu Start
+d13|Dodać skrót na pulpicie dla $1?

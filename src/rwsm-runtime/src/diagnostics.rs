@@ -52,7 +52,7 @@ pub fn summary(root: &Path) -> String {
         if whpx.hypervisor { "running" } else { "not running" }, if whpx.detail.is_empty() { String::new() } else { format!(" ({})", whpx.detail) }));
     let place = storage::location(root);
     let drive = storage::drive_of(&place);
-    let free = host::disk_space(if place.exists() { &place } else { root }).map_or("?".into(), |(free, _)| (free >> 30).to_string());
+    let free = host::disk_space(&place).map_or("?".into(), |(free, _)| (free >> 30).to_string());
     line(format!("Runtime storage: {} ({drive} {} {}, {free} GB free)", place.display(), storage::volume(root).map_or("?".into(), |v| v.1), storage::drive_kind(&drive)));
     let vm = crate::vm::dir(root, runtime::VM);
     let toml = opencore::vm_toml(&vm);

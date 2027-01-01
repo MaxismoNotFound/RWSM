@@ -55,21 +55,31 @@ function resize(to) {
 var so = $.NSFileHandle.fileHandleWithStandardOutput;
 function out(s) { so.writeData($(s + "\n").dataUsingEncoding($.NSUTF8StringEncoding)); }
 // The runtime's desktop is one flat colour. Nothing else is ever shown, and the host turns
-// that colour transparent where it shows through a window's rounded corners. Not in desktop mode.
-if (!desktopMode) try {
-  var dir = "/Users/rwsm/Library/Application Support/RWSM", png = dir + "/backdrop.png";
-  var fm = $.NSFileManager.defaultManager;
+// that colour transparent where it shows through a window's rounded corners. The wallpaper it
+// replaces is kept, and desktop mode brings it back.
+try {
+  var dir = "/Users/rwsm/Library/Application Support/RWSM", png = dir + "/backdrop.png", saved = dir + "/wallpaper";
+  var fm = $.NSFileManager.defaultManager, ws = $.NSWorkspace.sharedWorkspace, sc = $.NSScreen.mainScreen;
   fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $(), null);
-  if (!fm.fileExistsAtPath(png)) {
+  var cur = ws.desktopImageURLForScreen(sc), now = (cur && !cur.isNil()) ? ObjC.unwrap(cur.path) : "";
+  var set = function (p) { ws.setDesktopImageURLForScreenOptionsError($.NSURL.fileURLWithPath(p), sc, $(), null); };
+  if (desktopMode) {
+    if (now == png) {
+      var was = $.NSString.stringWithContentsOfFileEncodingError(saved, 4, null);
+      was = was && !was.isNil() ? ObjC.unwrap(was) : "";
+      set(was && fm.fileExistsAtPath(was) ? was : "/System/Library/CoreServices/DefaultDesktop.heic");
+    }
+  } else if (!fm.fileExistsAtPath(png)) {
     var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
       null, 8, 8, 8, 3, false, false, "NSDeviceRGBColorSpace", 0, 0);
     var c = $.NSColor.colorWithDeviceRedGreenBlueAlpha(18/255, 20/255, 22/255, 1);
     for (var y = 0; y < 8; y++) for (var x = 0; x < 8; x++) rep.setColorAtXY(c, x, y);
     rep.representationUsingTypeProperties(4 /* PNG */, $()).writeToFileAtomically(png, true);
   }
-  var u = $.NSURL.fileURLWithPath(png), ws = $.NSWorkspace.sharedWorkspace, sc = $.NSScreen.mainScreen;
-  var cur = ws.desktopImageURLForScreen(sc);
-  if (!cur || cur.isNil() || ObjC.unwrap(cur.path) != png) ws.setDesktopImageURLForScreenOptionsError(u, sc, $(), null);
+  if (!desktopMode && now != png) {
+    if (now) $(now).writeToFileAtomicallyEncodingError(saved, true, 4, null);
+    set(png);
+  }
 } catch (e) {}
 var f = $.NSScreen.mainScreen.frame, vf = $.NSScreen.mainScreen.visibleFrame;
 var mh = Math.round(f.size.height - (vf.origin.y + vf.size.height));

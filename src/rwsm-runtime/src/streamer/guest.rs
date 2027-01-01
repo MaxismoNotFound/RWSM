@@ -92,6 +92,104 @@ fn on_share(path: &Path) -> Option<String> {
 
 fn in_home(path: &str) -> String { format!("\"$HOME\"/{}", shell_quote(path)) }
 
+/// "<name> <value>" as the arguments of rwsm-appearance.sh, when both are ones it knows. They end up in a shell in macOS.
+pub fn appearance_change(change: &str) -> Option<String> {
+    let (name, value) = change.split_once(' ')?;
+    let one_of = |all: &[&str]| all.contains(&value);
+    let fits = match name {
+        "theme" => one_of(&["auto", "light", "dark"]),
+        "accent" => one_of(&["multicolor", "-1", "0", "1", "2", "3", "4", "5", "6"]),
+        "glass" => one_of(&["clear", "tinted"]),
+        "transparency" => one_of(&["0", "1"]),   // 1: reduced
+        "icons" => one_of(&["default", "dark", "clear", "tinted"]),
+        "sidebar" => one_of(&["1", "2", "3"]),
+        "scrollbars" => one_of(&["Automatic", "WhenScrolling", "Always"]),
+        "wallpaper" => value.starts_with("/System/Library/Desktop Pictures/") && !value.contains("/../"),
+        _ => false,
+    };
+    fits.then(|| format!(" {name} {}", shell_quote(value)))
+}
+
+fn appearance_of(lines: &str) -> Value {
+    let mut all = json!({ "ok": true, "ready": true });
+    let mut pictures = vec![];
+    for (name, value) in lines.lines().filter_map(|l| l.split_once('=')) {
+        if name == "picture" { pictures.push(value); } else { all[name] = value.into(); }
+    }
+    all["pictures"] = pictures.into();
+    all
+}
+
+// Settings > macOS > Appearance while macOS isn't running: what it had last, and the changes that wait for it.
+const LAST_LOOK: &str = "appearance.json";
+const KEPT_LOOK: &str = "appearance-pending.json";
+/// Stays among what waits: macOS forgets it at each startup.
+const STANDING: &str = "transparency";
+/// The window's changes and the upkeep's both touch what waits.
+static LOOK: Mutex<()> = Mutex::new(());
+
+fn kept(root: &Path) -> serde_json::Map<String, Value> { paths::saved(root, KEPT_LOOK).as_object().cloned().unwrap_or_default() }
+
+fn save_kept(root: &Path, waiting: serde_json::Map<String, Value>) -> bool {
+    let file = paths::config(root, KEPT_LOOK);
+    if waiting.is_empty() { fs::remove_file(file).is_ok() } else { fs::write(file, Value::from(waiting).to_string()).is_ok() }
+}
+
+fn forget(root: &Path, name: &str) {
+    let mut waiting = kept(root);
+    if waiting.remove(name).is_some() { save_kept(root, waiting); }
+}
+
+/// What macOS had chosen when RWSM last saw it, as the changes that wait will leave it.
+pub fn appearance_kept(root: &Path) -> Value {
+    let mut all = paths::saved(root, LAST_LOOK);
+    if !all.is_object() { all = json!({}); }
+    for (name, value) in kept(root) { all[name] = value; }
+    (all["ok"], all["ready"]) = (true.into(), false.into());
+    all
+}
+
+/// Keeps a change for when macOS runs. `name` is one that `appearance_change` knows; "wallpaper" may also be a picture of this PC.
+pub fn keep_appearance(root: &Path, name: &str, value: &str) -> bool {
+    let _one = lock(&LOOK);
+    let mut waiting = kept(root);
+    waiting.insert(name.into(), value.into());
+    save_kept(root, waiting)
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn changes_wait_for_macos() {
+        let root = std::env::temp_dir().join(format!("rwsm-look-{}", std::process::id()));
+        fs::create_dir_all(paths::config(&root, "")).unwrap();
+        // Nothing seen yet.
+        assert_eq!(appearance_kept(&root), json!({ "ok": true, "ready": false }));
+        fs::write(paths::config(&root, LAST_LOOK), json!({ "ready": true, "theme": "light", "accent": "4" }).to_string()).unwrap();
+        assert!(keep_appearance(&root, "theme", "auto") && keep_appearance(&root, "theme", "dark"));
+        let all = appearance_kept(&root);
+        assert_eq!((all["ready"].as_bool(), all["theme"].as_str(), all["accent"].as_str()), (Some(false), Some("dark"), Some("4")));
+        forget(&root, "theme");
+        assert_eq!(appearance_kept(&root)["theme"], "light");
+        assert!(!paths::config(&root, KEPT_LOOK).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_known_changes_reach_macos() {
+        assert_eq!(appearance_change("theme dark").unwrap(), " theme 'dark'");
+        assert_eq!(appearance_change("transparency 1").unwrap(), " transparency '1'");
+        assert_eq!(appearance_change("wallpaper /System/Library/Desktop Pictures/A B.heic").unwrap(), " wallpaper '/System/Library/Desktop Pictures/A B.heic'");
+        for bad in ["theme", "theme dark; rm -rf ~", "accent 7", "wallpaper /etc/passwd", "wallpaper /System/Library/Desktop Pictures/../../x", "other 1"] {
+            assert_eq!(appearance_change(bad), None, "{bad}");
+        }
+        let all = appearance_of("theme=dark\npicture=/a.heic\nnoise\npicture=/b.heic");
+        assert_eq!((all["theme"].as_str(), all["pictures"].as_array().unwrap().len()), (Some("dark"), 2));
+    }
+}
+
 impl Streamer {
     /// Runs a short command in macOS over the open shell: its exit code and what it wrote.
     pub fn quick(&self, command: &str, seconds: u64) -> Option<(i32, String)> {
@@ -124,6 +222,52 @@ impl Streamer {
         let there = format!("Library/Caches/RWSM/{name}");
         if !crate::ssh::copy_in(&self.root, &self.root.join("src\\rwsm-guest\\agent").join(name), &there) { return None; }
         self.exec(&format!("zsh ~/{there}{arguments}"), seconds)
+    }
+
+    /// What macOS has chosen in its appearance settings, after `change` (from `appearance_change`) if any.
+    pub fn appearance(&self, change: &str) -> Option<Value> {
+        let (code, out) = self.script("rwsm-appearance.sh", change, 30)?;
+        if code != 0 { return None; }
+        let all = appearance_of(&out);
+        let _ = fs::write(paths::config(&self.root, LAST_LOOK), all.to_string());
+        Some(all)
+    }
+
+    fn make(&self, name: &str, value: &str) -> Option<Value> {
+        // A macOS path starts with "/", a picture of this PC doesn't.
+        if name == "wallpaper" && !value.starts_with('/') { return self.set_wallpaper(Path::new(value)); }
+        self.appearance(&appearance_change(&format!("{name} {value}"))?)
+    }
+
+    /// Makes a change now, which also ends one of the same name that still waits.
+    pub fn change_appearance(&self, name: &str, value: &str) -> Option<Value> {
+        if name == STANDING && !keep_appearance(&self.root, name, value) { return None; }
+        let _one = lock(&LOOK);
+        if name != STANDING { forget(&self.root, name); }
+        self.make(name, value)
+    }
+
+    /// Each time macOS comes up: makes the changes that wait and notes what it has chosen. One that doesn't work waits for the next time.
+    pub fn sync_appearance(&self) {
+        let _one = lock(&LOOK);
+        let waiting = kept(&self.root);
+        if waiting.is_empty() { self.appearance(""); }
+        for (name, value) in waiting {
+            let value = value.as_str().unwrap_or_default();
+            // A picture that is gone from this PC can't be brought any more.
+            let gone = name == "wallpaper" && !value.starts_with('/') && !Path::new(value).exists();
+            if gone || self.make(&name, value).is_some() { if name != STANDING { forget(&self.root, &name); } }
+            else { log::event(&self.root, log::Level::Warn, "appearance", &format!("macOS didn't take the change of {name}; tried again when it next starts")); }
+        }
+    }
+
+    /// Copies a picture from this PC into macOS and makes it the wallpaper.
+    pub fn set_wallpaper(&self, file: &Path) -> Option<Value> {
+        // A name of its own for each picture: macOS keeps showing what it read under one name.
+        let name: String = file.file_name()?.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
+        let to = format!("Pictures/RWSM-{name}");
+        if !crate::ssh::copy_in(&self.root, file, &to) { return None; }
+        self.appearance(&format!(" wallpaper {}", in_home(&to)))
     }
 
     /// Opens an app by its id, path or name; `bundle_path` is where it is in macOS, when known.

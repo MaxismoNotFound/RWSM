@@ -5,7 +5,6 @@
 
 mod edit;
 mod folders;
-mod i18n;
 mod library;
 mod settings;
 mod setup;
@@ -17,11 +16,10 @@ use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::time::Duration;
 use ui::Tone;
-use rwsm_runtime::{api, log, paths, service_port};
+use rwsm_runtime::{api, i18n, log, paths, service_port};
 use windows_reactor::*;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -140,11 +138,7 @@ impl App {
 
     pub fn pick_language(&mut self, code: &str) {
         i18n::set_locale(i18n::choose(code, &[]));
-        let value = wide(code);
-        unsafe {
-            RegSetKeyValueW(HKEY_CURRENT_USER, wide("Software\\RWSM").as_ptr(), wide("Language").as_ptr(), REG_SZ,
-                            value.as_ptr() as _, (value.len() * 2) as u32);
-        }
+        i18n::save_language(code);
     }
 }
 
@@ -290,23 +284,6 @@ fn screen() -> (f64, f64) {
     }
 }
 
-fn saved_language() -> String {
-    let (mut buf, mut bytes) = ([0u16; 32], 64u32);
-    unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, wide("Software\\RWSM").as_ptr(), wide("Language").as_ptr(), RRF_RT_REG_SZ, null_mut(),
-                     buf.as_mut_ptr() as _, &mut bytes);
-    }
-    String::from_utf16_lossy(&buf).trim_end_matches('\0').to_string()
-}
-
-fn windows_languages() -> Vec<String> {
-    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
-    let (mut count, mut len, mut buf) = (0, 512u32, [0u16; 512]);
-    let ok = unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buf.as_mut_ptr(), &mut len) };
-    if ok == 0 { return Vec::new(); }
-    String::from_utf16_lossy(&buf).split('\0').filter(|s| !s.is_empty()).map(String::from).collect()
-}
-
 /// The window closed: end here. WinUI's own way out crashes (0x80000003), or never ends if a dialog was open.
 impl Drop for App {
     fn drop(&mut self) { if self.shown { std::process::exit(0); } }
@@ -315,7 +292,7 @@ impl Drop for App {
 fn main() {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     if !ensure_rwsmd_running() { std::process::exit(1); }
-    i18n::set_locale(i18n::choose(&saved_language(), &windows_languages()));
+    i18n::use_users_language();
     if let Err(e) = windows_reactor::App::run_component::<App>(()) {
         log_error(&format!("RWSM's window couldn't open: {e}"));
         unsafe { MessageBoxW(null_mut(), wide(&format!("RWSM's window couldn't open.\n\n{e}")).as_ptr(), wide(TITLE).as_ptr(), MB_OK | MB_ICONERROR) };

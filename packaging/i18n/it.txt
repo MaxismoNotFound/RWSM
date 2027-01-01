@@ -232,3 +232,65 @@ d12|$1 app
 220|La grafica compatibile è attiva perché Windows non ha un driver Vulkan per la grafica di questo PC. Installa il driver grafico più recente, poi riattiva l'accelerazione GPU.
 221|La grafica compatibile è attiva perché il driver grafico del PC si è arrestato in modo anomalo. Installa il driver grafico più recente, poi riattiva l'accelerazione GPU.
 222|Per collegare dispositivi USB a macOS, installa UsbDk (github.com/daynix/UsbDk) su Windows e riavvialo.
+223|Il tuo Mac: aspetto, prestazioni, password e archiviazione.
+224|Aspetto
+225|Prestazioni
+226|Core della CPU
+227|Password e archiviazione
+228|Le modifiche vengono salvate e applicate quando macOS sarà di nuovo in esecuzione.
+229|macOS non è in esecuzione
+230|macOS non ha applicato la modifica.
+231|Automatico
+232|Scuro
+233|Liquid Glass
+234|Trasparente
+235|Colorato
+236|RWSM riduce la trasparenza per alleggerire la grafica, e così l'effetto vetro non si vede. Per vederlo, disattiva Riduci trasparenza in macOS: Impostazioni di Sistema > Accessibilità > Schermo.
+237|Colore principale
+238|Multicolore
+239|Blu
+240|Viola
+241|Rosa
+242|Rosso
+243|Arancione
+244|Giallo
+245|Verde
+246|Grafite
+247|Stile di icone e widget
+248|Come appaiono le icone delle app e i widget in macOS.
+249|Predefinito
+250|Dimensione icone barra laterale
+251|Nel Finder e nelle altre app con barra laterale.
+252|Piccole
+253|Medie
+254|Grandi
+255|Mostra barre di scorrimento
+256|Nelle app per Mac.
+257|Automaticamente
+258|Durante lo scorrimento
+259|Sempre
+260|Sfondo
+261|Scegli un'immagine…
+262|L'immagine sulla scrivania del Mac.
+263|Si vede in modalità Mac. Le finestre delle app hanno uno sfondo a tinta unita.
+264|Informazioni su RWSM
+265|Versione
+266|Grafica
+267|Questo PC
+268|Cartella di RWSM
+269|Impossibile aprire la cartella.
+270|Open source
+271|macOS appartiene ad Apple; RWSM è indipendente da Apple e Microsoft.
+272|Licenze
+273|Questa copia di RWSM è incompleta: mancano file necessari. Installa RWSM con il suo programma di installazione o estrai l’intero ZIP, non solo i programmi.
+274|RWSM non è riuscito a salvare l’impostazione.
+275|Collegamenti sul desktop
+276|Se un'app Mac che installi riceve anche un collegamento sul desktop. Nel menu Start c'è sempre.
+277|Chiedi
+278|Mai
+279|Riduci trasparenza
+280|Sfondi pieni invece che traslucidi, per alleggerire la grafica. Le app Mac aperte cambiano quando le riapri.
+281|Riduci trasparenza è attivo, e così l'effetto vetro non si vede. Disattivalo qui sotto per vederlo.
+282|Scrivania rapida
+283|Aggiunta al menu Start
+d13|Aggiungere un collegamento sul desktop per $1?

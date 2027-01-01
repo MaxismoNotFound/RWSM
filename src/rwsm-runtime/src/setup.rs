@@ -224,6 +224,8 @@ impl Setup {
     // ---- start
 
     fn start(self: &Arc<Self>, work: impl FnOnce(&Setup) -> Result<(), String> + Send + 'static) -> Result<(), String> {
+        // Without its scripts setup would fail only after the whole download.
+        if !paths::has_scripts(&self.root) { return Err(paths::INCOMPLETE.into()); }
         if self.running.swap(true, Relaxed) { return Err("Setup is already running.".into()); }
         let _ = fs::create_dir_all(self.root.join("runtime\\config"));
         *self.now() = Snapshot { state: "idle", percent: 0.0, title: String::new(), detail: String::new(), error: String::new() };
@@ -1243,6 +1245,8 @@ mod tests {
         let setup = Setup::new(&root, Arc::new(Runtime::new(&root)));
         let plan = setup.plan_json("");
         assert_eq!((plan["reuse_installer"].as_bool(), plan["download_bytes"].as_u64(), plan["macos_name"].as_str()), (Some(false), Some(DOWNLOAD), Some("macOS Tahoe")));
+        // A new RWSM folder has no folder for macOS yet: the drive's space shows all the same.
+        assert!(!storage::location(&root).exists() && plan["free_bytes"].as_u64() > Some(0));
         let file = root.join("macOS-Tahoe-26.7.3-25G342-offline-installer.img");
         fs::write(&file, "part").unwrap();
         // An interrupted download needs only the rest.
@@ -1252,6 +1256,8 @@ mod tests {
         assert!(setup.choose_installer(&file).unwrap_err().contains("incomplete"));
         assert!(setup.choose_installer(&root.join("other.img")).unwrap_err().contains("isn't a macOS offline installer"));
         assert_eq!(setup.begin(false).unwrap_err(), "Apple's license must be accepted before macOS can be installed.");
+        // The programs alone, without the files that go with them.
+        assert_eq!(setup.begin(true).unwrap_err(), paths::INCOMPLETE);
         assert_eq!((setup.busy(), setup.to_json()["state"].as_str()), (false, Some("idle")));
         fs::remove_dir_all(root).unwrap();
     }

@@ -232,3 +232,65 @@ d12|$1 apps
 220|Los gráficos compatibles están activados porque Windows no tiene un controlador Vulkan para los gráficos de este PC. Instale el controlador gráfico más reciente y vuelva a activar la aceleración por GPU.
 221|Los gráficos compatibles están activados porque el controlador gráfico del PC falló. Instale el controlador gráfico más reciente y vuelva a activar la aceleración por GPU.
 222|Para conectar dispositivos USB a macOS, instala UsbDk (github.com/daynix/UsbDk) en Windows y reinícialo.
+223|Tu Mac: apariencia, rendimiento, contraseña y almacenamiento.
+224|Apariencia
+225|Rendimiento
+226|Núcleos de CPU
+227|Contraseña y almacenamiento
+228|Tus cambios se guardan y se aplican cuando macOS vuelva a ejecutarse.
+229|macOS no se está ejecutando
+230|macOS no aceptó el cambio.
+231|Automática
+232|Oscuro
+233|Liquid Glass
+234|Transparente
+235|Tintado
+236|RWSM reduce la transparencia para ahorrar trabajo gráfico, lo que oculta el cristal. Para verlo, desactiva Reducir transparencia en macOS: Ajustes del Sistema > Accesibilidad > Pantalla.
+237|Color de acento
+238|Multicolor
+239|Azul
+240|Morado
+241|Rosa
+242|Rojo
+243|Naranja
+244|Amarillo
+245|Verde
+246|Grafito
+247|Estilo de iconos y widgets
+248|Cómo se ven los iconos de apps y los widgets en macOS.
+249|Por omisión
+250|Tamaño de los iconos de la barra lateral
+251|En el Finder y otras apps con barra lateral.
+252|Pequeño
+253|Mediano
+254|Grande
+255|Mostrar barras de desplazamiento
+256|En las apps de Mac.
+257|Automáticamente
+258|Al desplazarse
+259|Siempre
+260|Fondo de pantalla
+261|Elegir una imagen…
+262|La imagen del escritorio del Mac.
+263|Se ve en el modo Mac. Las ventanas de las apps tienen un fondo liso.
+264|Acerca de RWSM
+265|Versión
+266|Gráficos
+267|Este PC
+268|Carpeta de RWSM
+269|No se ha podido abrir la carpeta.
+270|Código abierto
+271|macOS pertenece a Apple; RWSM es independiente de Apple y Microsoft.
+272|Licencias
+273|Esta copia de RWSM está incompleta: faltan archivos necesarios. Instala RWSM con su programa de instalación o descomprime el ZIP completo, no solo sus programas.
+274|RWSM no pudo guardar el ajuste.
+275|Accesos directos del escritorio
+276|Si una app de Mac que instalas también recibe un acceso directo en el escritorio. En el menú Inicio está siempre.
+277|Preguntar
+278|Nunca
+279|Reducir transparencia
+280|Fondos opacos en lugar de translúcidos, lo que ahorra trabajo gráfico. Las apps de Mac abiertas cambian al volver a abrirlas.
+281|Reducir transparencia está activado, lo que oculta el cristal. Desactívalo abajo para verlo.
+282|Escritorio rápido
+283|Añadiendo al menú Inicio
+d13|¿Añadir un acceso directo en el escritorio para $1?

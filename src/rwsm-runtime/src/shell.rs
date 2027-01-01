@@ -180,6 +180,21 @@ fn shortcut_names(app: &str) -> impl Iterator<Item = String> {
     })
 }
 
+/// Settings > General > Desktop shortcuts: "always", "never" or "ask" (the default).
+pub fn desktop_choice() -> &'static str {
+    match fs::read_to_string(paths::config(paths::root(), "desktop-shortcuts")).unwrap_or_default().trim() {
+        "always" => "always",
+        "never" => "never",
+        _ => "ask",
+    }
+}
+
+/// Whether this app has its shortcut on the Desktop.
+pub fn on_desktop(name: &str, id: &str) -> bool {
+    let Some((_, desktop)) = shortcut_folders() else { return false };
+    on_sta(|| shortcut_names(name).map(|file| desktop.join(file)).any(|link| link.exists() && is_our_link(&link, id)))
+}
+
 /// Shell objects need a thread of their own kind, which the service's threads aren't.
 pub fn on_sta<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| s.spawn(|| unsafe {
@@ -190,30 +205,32 @@ pub fn on_sta<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     }).join().unwrap())
 }
 
-fn create_in(name: &str, id: &str, icon: &Path, start_menu: &Path, desktop: &Path) -> Option<PathBuf> {
+fn create_in(name: &str, id: &str, icon: &Path, start_menu: &Path, desktop: &Path, on_desktop: bool) -> Option<PathBuf> {
     on_sta(|| {
         let file = shortcut_names(name).find(|file| [start_menu, desktop].iter().all(|folder| {
             let link = folder.join(file);
             link.try_exists().is_ok_and(|there| !there || is_our_link(&link, id))
         }))?;
         let links = [start_menu.join(&file), desktop.join(&file)];
-        let made = links.each_ref().map(|link| write_link(link, name, id, icon).is_ok());
-        made.iter().all(|ok| *ok).then(|| links[0].clone())
+        // One that is there already is kept up to date.
+        let wanted = if on_desktop || links[1].exists() { 2 } else { 1 };
+        let made = links[..wanted].iter().map(|link| write_link(link, name, id, icon).is_ok()).fold(true, |all, ok| all & ok);
+        made.then(|| links[0].clone())
     })
 }
 
 fn tell_explorer() { unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None); } }
 
-/// Puts an app in the Start menu and on the Desktop like a Windows app, with its icon. The shortcuts
-/// run rwsmlaunch.exe, which starts macOS when needed. Gives back the one in the Start menu, or
-/// None when either couldn't be made.
-pub fn create_shortcuts(name: &str, id: &str) -> Option<PathBuf> {
+/// Puts an app in the Start menu like a Windows app, with its icon, and on the Desktop too when asked to.
+/// The shortcuts run rwsmlaunch.exe, which starts macOS when needed. Gives back the one in the Start
+/// menu, or None when one of them couldn't be made.
+pub fn create_shortcuts(name: &str, id: &str, on_desktop: bool) -> Option<PathBuf> {
     let (mut start_menu, desktop) = shortcut_folders()?;
     if paths::root().join("runtime\\config\\start-menu-folder").exists() {
         start_menu.push(START_MENU_FOLDER);
         let _ = fs::create_dir_all(&start_menu);
     }
-    let link = create_in(name, id, &icon_file(id), &start_menu, &desktop);
+    let link = create_in(name, id, &icon_file(id), &start_menu, &desktop, on_desktop);
     tell_explorer();
     link
 }
@@ -281,7 +298,7 @@ mod tests {
         let (start, desktop) = (dir.join("start"), dir.join("desktop"));
         for folder in [&start, &desktop] { fs::create_dir_all(folder).unwrap(); }
         fs::write(desktop.join("Foo Bar.lnk"), "someone else's").unwrap();
-        let create = |id| create_in("Foo:Bar. ", id, Path::new(""), &start, &desktop);
+        let create = |id| create_in("Foo:Bar. ", id, Path::new(""), &start, &desktop, true);
         assert_eq!(create("a.b"), Some(start.join("Foo Bar (macOS).lnk")));
         assert_eq!(create("a.b"), Some(start.join("Foo Bar (macOS).lnk")));   // its own is written again
         assert_eq!(create("c.d"), Some(start.join("Foo Bar (macOS 2).lnk")));
@@ -293,6 +310,10 @@ mod tests {
             link.cast::<IPropertyStore>().unwrap().GetValue(&PKEY_AppUserModel_ID).unwrap().to_string()
         });
         assert_eq!(id, "RWSM.App.a.b");
+        // Without the Desktop asked for: none is made there, and one there already stays.
+        assert_eq!(create_in("Baz", "e.f", Path::new(""), &start, &desktop, false), Some(start.join("Baz.lnk")));
+        assert!(!desktop.join("Baz.lnk").exists());
+        assert!(create_in("Foo:Bar. ", "a.b", Path::new(""), &start, &desktop, false).is_some() && desktop.join("Foo Bar (macOS).lnk").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -75,6 +75,7 @@ impl Service {
     /// question that nobody sees, until the engine is ended by force while macOS writes its disk.
     pub fn ask_macos_to_stop(&self) { if self.streamer.watching() { self.streamer.quick("sudo shutdown -h now", 5); } }
     pub fn stop_macos(&self) -> Result<(), String> {
+        let _stopping = self.runtime.mark_stopping();
         self.ask_macos_to_stop();
         self.runtime.shutdown()
     }
@@ -141,6 +142,7 @@ fn main() {
     let storage_notice = storage::repair(&root);
     if let Some(notice) = &storage_notice { log::both(&root, "runtime.log", Level::Warn, "storage", notice); }
     diagnostics::log_crashes(&root);
+    if !paths::complete(&root) { log::both(&root, "runtime.log", Level::Warn, "rwsm", paths::INCOMPLETE); }
     // Asking the GPU takes a moment.
     let place = root.clone();
     thread::spawn(move || {

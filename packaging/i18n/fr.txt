@@ -232,3 +232,65 @@ d12|$1 apps
 220|Les graphismes compatibles sont activés, car Windows n'a pas de pilote Vulkan pour la carte graphique de ce PC. Installez le pilote graphique le plus récent, puis réactivez l'accélération GPU.
 221|Les graphismes compatibles sont activés, car le pilote graphique du PC a planté. Installez le pilote graphique le plus récent, puis réactivez l'accélération GPU.
 222|Pour connecter des appareils USB à macOS, installez UsbDk (github.com/daynix/UsbDk) sur Windows, puis redémarrez-le.
+223|Votre Mac : apparence, performances, mot de passe et stockage.
+224|Apparence
+225|Performances
+226|Cœurs de processeur
+227|Mot de passe et stockage
+228|Vos modifications sont enregistrées et appliquées quand macOS fonctionnera de nouveau.
+229|macOS n’est pas en cours d’exécution
+230|macOS n'a pas pris en compte la modification.
+231|Auto
+232|Sombre
+233|Liquid Glass
+234|Transparent
+235|Teinté
+236|RWSM réduit la transparence pour ménager la carte graphique, ce qui masque l'effet de verre. Pour le voir, désactivez Réduire la transparence dans macOS : Réglages Système > Accessibilité > Affichage.
+237|Couleur d'accentuation
+238|Multicolore
+239|Bleu
+240|Violet
+241|Rose
+242|Rouge
+243|Orange
+244|Jaune
+245|Vert
+246|Graphite
+247|Style des icônes et widgets
+248|L'aspect des icônes d'apps et des widgets dans macOS.
+249|Par défaut
+250|Taille des icônes de la barre latérale
+251|Dans le Finder et les autres apps avec une barre latérale.
+252|Petite
+253|Moyenne
+254|Grande
+255|Afficher les barres de défilement
+256|Dans les apps Mac.
+257|Automatiquement
+258|Pendant le défilement
+259|Toujours
+260|Fond d'écran
+261|Choisir une image…
+262|L'image affichée sur le bureau du Mac.
+263|Visible en mode Mac. Les fenêtres des apps ont un fond uni.
+264|À propos de RWSM
+265|Version
+266|Graphismes
+267|Ce PC
+268|Dossier de RWSM
+269|Impossible d'ouvrir le dossier.
+270|Open source
+271|macOS appartient à Apple ; RWSM est indépendant d'Apple et de Microsoft.
+272|Licences
+273|Cette copie de RWSM est incomplète : des fichiers nécessaires sont absents. Installez RWSM avec son programme d’installation, ou décompressez tout le ZIP et pas seulement les programmes.
+274|RWSM n’a pas pu enregistrer le réglage.
+275|Raccourcis sur le Bureau
+276|Indique si une app Mac que vous installez reçoit aussi un raccourci sur le Bureau. Elle est toujours dans le menu Démarrer.
+277|Demander
+278|Jamais
+279|Réduire la transparence
+280|Des fonds opaques au lieu de translucides, ce qui ménage la carte graphique. Les apps Mac ouvertes changent quand vous les rouvrez.
+281|Réduire la transparence est activé, ce qui masque l'effet de verre. Désactivez-le ci-dessous pour le voir.
+282|Bureau rapide
+283|Ajout au menu Démarrer
+d13|Ajouter un raccourci sur le Bureau pour $1 ?

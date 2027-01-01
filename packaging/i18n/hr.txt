@@ -232,3 +232,65 @@ d12|Aplikacija: $1
 220|Kompatibilna grafika uključena je jer Windows nema Vulkan upravljački program za grafiku ovog računala. Instalirajte najnoviji grafički upravljački program, a zatim ponovno uključite GPU ubrzanje.
 221|Kompatibilna grafika uključena je jer se grafički upravljački program računala srušio. Instalirajte najnoviji grafički upravljački program, a zatim ponovno uključite GPU ubrzanje.
 222|Za povezivanje USB uređaja s macOS-om instalirajte UsbDk (github.com/daynix/UsbDk) u sustavu Windows i ponovno ga pokrenite.
+223|Vaš Mac: izgled, performanse, lozinka i pohrana.
+224|Izgled
+225|Performanse
+226|Jezgre procesora
+227|Lozinka i pohrana
+228|Vaše se promjene spremaju i primjenjuju kad macOS ponovno bude pokrenut.
+229|macOS nije pokrenut
+230|macOS nije prihvatio promjenu.
+231|Automatski
+232|Tamno
+233|Liquid Glass
+234|Prozirno
+235|Zatamnjeno
+236|RWSM smanjuje prozirnost radi manjeg opterećenja grafike, pa se staklo ne vidi. Da biste ga vidjeli, u macOS-u isključite Smanji prozirnost: Postavke sustava > Pristupačnost > Zaslon.
+237|Boja isticanja
+238|Više boja
+239|Plava
+240|Ljubičasta
+241|Ružičasta
+242|Crvena
+243|Narančasta
+244|Žuta
+245|Zelena
+246|Grafitna
+247|Stil ikona i widgeta
+248|Kako ikone aplikacija i widgeti izgledaju u macOS-u.
+249|Zadano
+250|Veličina ikona u rubnom stupcu
+251|U Finderu i drugim aplikacijama s rubnim stupcem.
+252|Mala
+253|Srednja
+254|Velika
+255|Prikaz kliznih traka
+256|U Mac aplikacijama.
+257|Automatski
+258|Pri pomicanju
+259|Uvijek
+260|Pozadina
+261|Odaberi sliku…
+262|Slika na radnoj površini Maca.
+263|Vidljivo u Mac načinu. Prozori aplikacija imaju jednobojnu podlogu.
+264|O RWSM-u
+265|Verzija
+266|Grafika
+267|Ovo računalo
+268|Mapa RWSM-a
+269|Mapu nije moguće otvoriti.
+270|Otvoreni kôd
+271|macOS pripada tvrtki Apple; RWSM je neovisan o Appleu i Microsoftu.
+272|Licence
+273|Ova kopija RWSM-a nije potpuna: nedostaju potrebne datoteke. Instalirajte RWSM instalacijskim programom ili raspakirajte cijeli ZIP, a ne samo programe.
+274|RWSM nije mogao spremiti postavku.
+275|Prečaci na radnoj površini
+276|Dobiva li Mac aplikacija koju instalirate i prečac na radnoj površini. U izborniku Start uvijek je.
+277|Pitaj
+278|Nikad
+279|Smanji prozirnost
+280|Neprozirne pozadine umjesto prozirnih, što manje opterećuje grafiku. Otvorene Mac aplikacije mijenjaju se kad ih ponovno otvorite.
+281|Smanji prozirnost je uključeno pa se staklo ne vidi. Isključite ga niže da biste ga vidjeli.
+282|Brza radna površina
+283|Dodavanje u izbornik Start
+d13|Dodati prečac na radnu površinu za $1?

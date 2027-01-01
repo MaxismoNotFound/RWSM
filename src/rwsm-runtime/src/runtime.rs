@@ -12,6 +12,7 @@ use crate::{opencore, paths, qemu, qmp, ssh};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::Duration;
@@ -47,7 +48,11 @@ impl State {
 /// `private_mb` is the engine's own memory (macOS's is mapped apart): what a leak grows.
 pub struct Status { pub state: State, pub pid: u32, pub working_set_mb: u64, pub private_mb: u64 }
 
-pub struct Runtime { root: PathBuf, vm_dir: PathBuf, one: Mutex<()> }
+pub struct Runtime { root: PathBuf, vm_dir: PathBuf, one: Mutex<()>, stops: AtomicU32 }
+
+/// Held while macOS is being shut down: until the engine ends it still says "running", with the desktop already gone.
+pub struct Stopping<'a>(&'a AtomicU32);
+impl Drop for Stopping<'_> { fn drop(&mut self) { self.0.fetch_sub(1, Relaxed); } }
 
 /// Windows' main screen as it is set now.
 fn screen_mode() -> DEVMODEW {
@@ -93,7 +98,10 @@ fn wants_app_desktop(size: &str) -> bool {
 }
 
 impl Runtime {
-    pub fn new(root: &Path) -> Runtime { Runtime { root: root.into(), vm_dir: vm::dir(root, VM), one: Mutex::new(()) } }
+    pub fn new(root: &Path) -> Runtime { Runtime { root: root.into(), vm_dir: vm::dir(root, VM), one: Mutex::new(()), stops: AtomicU32::new(0) } }
+
+    pub fn mark_stopping(&self) -> Stopping<'_> { self.stops.fetch_add(1, Relaxed); Stopping(&self.stops) }
+    pub fn stopping(&self) -> bool { self.stops.load(Relaxed) > 0 }
 
     pub fn vm_dir(&self) -> &Path { &self.vm_dir }
     pub fn installed(&self) -> bool { self.vm_dir.join("vm.toml").exists() }
@@ -312,6 +320,7 @@ impl Runtime {
     pub fn shutdown(&self) -> Result<(), String> {
         let _one = self.lock();
         if self.pid() == 0 { return Ok(()); }
+        let _stopping = self.mark_stopping();
         let _ = self.qmp().execute(r#"{"execute":"cont"}"#, REPLY);   // a paused macOS can't hear the power button
         launch::stop(&self.root, VM, false).map_err(|_| "The runtime didn't shut down cleanly.".into())
     }
@@ -357,6 +366,7 @@ impl Runtime {
         }
         let _one = self.lock();
         if self.pid() != 0 {
+            let _stopping = self.mark_stopping();
             let _ = self.qmp().execute(r#"{"execute":"cont"}"#, REPLY);
             ask_macos();
             if launch::stop(&self.root, VM, false).is_err() { let _ = launch::stop(&self.root, VM, true); }
@@ -397,6 +407,11 @@ mod tests {
         let runtime = Runtime::new(root);
         assert_eq!(runtime.status().state, State::NotInstalled);
         assert_eq!(runtime.ensure_running(), Err(NOT_INSTALLED.into()));
+        let (first, second) = (runtime.mark_stopping(), runtime.mark_stopping());   // the window and the tray at once
+        drop(first);
+        assert!(runtime.stopping());
+        drop(second);
+        assert!(!runtime.stopping());
         fs::create_dir_all(runtime.vm_dir().join("logs")).unwrap();
         fs::create_dir_all(paths::config(root, "")).unwrap();
         let put = |name: &str, text: &str| fs::write(runtime.vm_dir().join(name), text).unwrap();

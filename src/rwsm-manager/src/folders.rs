@@ -101,6 +101,25 @@ pub fn create(folders: &mut Vec<Folder>, ids: &[&str]) {
     for id in ids { put(folders, id, Some(folders.len() - 1)); }
 }
 
+/// The folder goes; its apps are back on the shelf.
+pub fn delete(a: &mut App, cx: &Cx, n: usize) {
+    if n >= a.lib.folders.len() { return; }
+    a.lib.folders.remove(n);
+    save(a, cx);
+}
+
+/// Moves an app within the open folder, as its tiles are numbered.
+pub fn move_inside(a: &mut App, cx: &Cx, from: usize, to: usize) {
+    let Some(which) = a.lib.open.as_ref().map(|o| o.which) else { return };
+    let order = edit::moved(library::folder_tiles(&a.lib, which).into_iter().map(|t| vec![t.id]).collect(), from, to);
+    match which {
+        Which::Mine(n) => if let Some(f) = a.lib.folders.get_mut(n) { edit::sort(&order, &mut f.1, |id| vec![id.clone()]) },
+        Which::System => edit::remember(&mut a.lib.edit.order, order),
+        Which::Hidden => return,
+    }
+    save(a, cx);
+}
+
 pub fn name(folder: &Folder) -> String { if folder.0.trim().is_empty() { tr("Folder") } else { folder.0.clone() } }
 
 // ---------- opening and closing ----------
@@ -147,23 +166,28 @@ pub fn overlay(a: &App, cx: &mut Vx) -> Vec<KeyedView> {
     let (which, shown) = (o.which, o.shown);
     let tiles = library::folder_tiles(&a.lib, which);
     let cols = tiles.len().clamp(3, 5);
+    // A folder's name is changed in edit mode.
+    let heading = |text: String| -> View { TextBlock::new().text(text).font_size(18.0).font_weight(FontWeight::SEMI_BOLD).horizontal_alignment(HorizontalAlignment::Center).into() };
+    let field = |hint: &str, now: &str| TextBox::new().automation_name(tr("Folder name")).placeholder_text(tr(hint)).text(now).width(280.0).horizontal_alignment(HorizontalAlignment::Center);
+    let editing = a.lib.edit.on;
     let title: View = match which {
-        Which::System => TextBox::new().automation_name(tr("Folder name")).placeholder_text(tr("System Apps")).text(&a.lib.system.name)
-            .width(280.0).horizontal_alignment(HorizontalAlignment::Center)
+        Which::System if editing => field("System Apps", &a.lib.system.name)
             .on_text_changed(cx.callback(|v: std::rc::Rc<str>| {
                 let v = v.to_string();
                 Msg::new(move |a, c| if a.lib.system.name != v { a.lib.system.name = v; save(a, c); })
             })).into(),
+        Which::System => heading(a.lib.system.title()),
         Which::Mine(n) => {
             let Some(folder) = a.lib.folders.get(n) else { return Vec::new() };
-            TextBox::new().automation_name(tr("Folder name")).placeholder_text(tr("Folder")).text(&folder.0)
-                .width(280.0).horizontal_alignment(HorizontalAlignment::Center)
-                .on_text_changed(cx.callback(move |v: std::rc::Rc<str>| {
-                    let v = v.to_string();
-                    Msg::new(move |a, c| if a.lib.folders.get(n).is_some_and(|f| f.0 != v) { a.lib.folders[n].0 = v; save(a, c); })
-                })).into()
+            if !editing { heading(name(folder)) } else {
+                field("Folder", &folder.0)
+                    .on_text_changed(cx.callback(move |v: std::rc::Rc<str>| {
+                        let v = v.to_string();
+                        Msg::new(move |a, c| if a.lib.folders.get(n).is_some_and(|f| f.0 != v) { a.lib.folders[n].0 = v; save(a, c); })
+                    })).into()
+            }
         }
-        Which::Hidden => crate::ui::strong("Hidden apps").font_size(18.0).horizontal_alignment(HorizontalAlignment::Center).into(),
+        Which::Hidden => heading(tr("Hidden apps")),
     };
     let grid: View = if tiles.is_empty() {
         crate::ui::soft("No hidden apps").horizontal_alignment(HorizontalAlignment::Center).margin(Thickness::new(16.0, 24.0, 16.0, 40.0)).into()
@@ -191,7 +215,7 @@ pub fn overlay(a: &App, cx: &mut Vx) -> Vec<KeyedView> {
 }
 
 // ---------- dragging ----------
-/// The mouse is down on a shelf tile.
+/// The mouse is down on a tile.
 pub struct Press {
     n: usize,
     tile: Tile,
@@ -211,27 +235,34 @@ fn drop_target(from: usize, cols: usize, count: usize, over: (f64, f64)) -> Opti
     Some(row as usize * cols + col as usize).filter(|n| *n < count && *n != from)
 }
 
+/// The first number and the width of the grid that tile `n` is in, one of `count` tiles.
+fn grid(a: &App, n: usize, count: usize) -> (usize, usize) {
+    if n < INSIDE { (0, library::columns(a.width)) } else { (INSIDE, count.clamp(3, 5)) }
+}
+
 fn target(a: &App, p: &Press, count: usize) -> Option<usize> {
     if !p.moved { return None; }
     // The tile is 4 wider on each side than what takes the mouse.
     let over = (p.now.0 - p.at.0 + p.local.0 + 4.0, p.now.1 - p.at.1 + p.local.1 + 4.0);
-    drop_target(p.n, library::columns(a.width), count, over)
+    let (base, cols) = grid(a, p.n, count);
+    drop_target(p.n - base, cols, count, over).map(|t| base + t)
 }
 
 /// Where the nth tile is drawn: moved by how much, how solid, and whether it slides there. The dragged
-/// one follows the mouse; in edit mode the shelf's others make room. For the tile's outer frame: its
+/// one follows the mouse; in edit mode the others in its grid make room. For the tile's outer frame: its
 /// button clips what's inside it.
 pub fn placement(a: &App, n: usize, count: usize) -> ((f64, f64), f64, bool) {
-    let cols = library::columns(a.width);
-    let room = |from: usize, to: usize| edit::offset(n, edit::slot(n, from, to), cols);
+    let (base, cols) = grid(a, n, count);
+    let room = |from: usize, to: usize| edit::offset(n - base, edit::slot(n - base, from - base, to - base), cols);
+    let with = |other: usize| (other >= INSIDE) == (n >= INSIDE);
     if let Some(p) = a.lib.press.as_ref().filter(|p| p.moved) {
         if p.n == n { return ((p.now.0 - p.at.0, p.now.1 - p.at.1), 0.7, false); }
-        if a.lib.edit.on && n < INSIDE && p.n < INSIDE { return (room(p.n, target(a, p, count).unwrap_or(p.n)), 1.0, true); }
+        if a.lib.edit.on && with(p.n) { return (room(p.n, target(a, p, count).unwrap_or(p.n)), 1.0, true); }
     }
-    match a.lib.edit.settle { Some((from, to)) if n < INSIDE => (room(from, to), 1.0, true), _ => ((0.0, 0.0), 1.0, false) }
+    match a.lib.edit.settle { Some((from, to)) if with(from) => (room(from, to), 1.0, true), _ => ((0.0, 0.0), 1.0, false) }
 }
 
-/// A shelf tile's content, which takes the mouse from its button: a click still opens, a drag moves the
+/// A tile's content, which takes the mouse from its button: a click still opens, a drag moves the
 /// app onto another app (a new folder) or onto a folder. The keyboard uses the button and the menu.
 pub fn draggable(a: &App, cx: &Vx, n: usize, t: &Tile, content: View) -> View {
     let press = a.lib.press.as_ref();
@@ -263,6 +294,11 @@ pub fn draggable(a: &App, cx: &Vx, n: usize, t: &Tile, content: View) -> View {
 fn release(a: &mut App, cx: &Cx) {
     let Some(p) = a.lib.press.take() else { return };
     if !p.moved { library::activate(a, cx, p.tile, p.n, Some(p.at)); return; }
+    if p.n >= INSIDE {
+        let Some(which) = a.lib.open.as_ref().map(|o| o.which) else { return };
+        if let Some(to) = target(a, &p, library::folder_tiles(&a.lib, which).len()) { edit::drop_tile(a, cx, p.n, to); }
+        return;
+    }
     let mut tiles = library::shelf_tiles(&a.lib);
     if a.lib.edit.on {
         if let Some(to) = target(a, &p, tiles.len()) { edit::drop_tile(a, cx, p.n, to); }

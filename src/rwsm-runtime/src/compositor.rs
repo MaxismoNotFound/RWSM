@@ -710,15 +710,28 @@ impl Compositor {
             WM_NCHITTEST if matches!(kind, Kind::App | Kind::Menu) => return Some(self.hit_test(id, hwnd, l) as LRESULT),
             WM_SETCURSOR => {
                 // Without a sizing frame Windows shows the arrow on the edges too.
-                let cursor = match low(l) as u32 {
+                let shape = match low(l) as u32 {
                     HTLEFT | HTRIGHT => IDC_SIZEWE,
                     HTTOP | HTBOTTOM => IDC_SIZENS,
                     HTTOPLEFT | HTBOTTOMRIGHT => IDC_SIZENWSE,
                     HTTOPRIGHT | HTBOTTOMLEFT => IDC_SIZENESW,
-                    _ => return None,
+                    // macOS draws its own pointer in the picture. Beside it (Mac mode's black bars, its Windows title bar) the arrow stays.
+                    _ => {
+                        let mut at = cursor();
+                        unsafe { ScreenToClient(hwnd, &mut at); }
+                        if !self.point(id, at.x, at.y).2 { return None; }
+                        unsafe { SetCursor(null_mut()); }
+                        return Some(1);
+                    }
                 };
-                unsafe { SetCursor(LoadCursorW(null_mut(), cursor)); }
+                unsafe { SetCursor(LoadCursorW(null_mut(), shape)); }
                 return Some(1);
+            }
+            // macOS's pointer has to follow over its title bar and buttons too.
+            WM_NCMOUSEMOVE => {
+                let (x, y, inside) = self.screen_point(id, hwnd, l);
+                if inside && !(HTLEFT..=HTBOTTOMRIGHT).contains(&(w as u32)) { self.events().mouse_move(id, x, y); }
+                return None;
             }
             WM_NCLBUTTONDOWN => match w as u32 {
                 HTMINBUTTON => unsafe { ShowWindow(hwnd, SW_MINIMIZE); },
@@ -777,7 +790,11 @@ impl Compositor {
             WM_MOUSEMOVE if sizing.is_some() => { let (edge, from) = sizing?; self.events().resizing(id, edge, pulled(from), false); }
             WM_LBUTTONDOWN..=WM_MBUTTONDBLCLK if sizing.is_some() => if msg == WM_LBUTTONUP { unsafe { ReleaseCapture(); } },
             WM_MOUSEMOVE => {
-                let (x, y, _) = self.point(id, low(l), high(l));
+                let (x, y, inside) = self.point(id, low(l), high(l));
+                // A held button sends no WM_SETCURSOR, and a drag can leave the picture, where macOS has no pointer.
+                if w as u32 & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON) != 0 {
+                    unsafe { SetCursor(if inside { null_mut() } else { LoadCursorW(null_mut(), IDC_ARROW) }); }
+                }
                 self.events().mouse_move(id, x, y);
             }
             WM_LBUTTONDOWN..=WM_MBUTTONDBLCLK => {
@@ -993,6 +1010,16 @@ mod tests {
         assert!(!compositor.present(77, 800, 600, &pixels[4..], None) && !compositor.present(1, 800, 600, &pixels, None));
         let original = rect(hwnd);
         assert_eq!(original, (80, 70, 880, 670));
+        // Over the picture macOS's own pointer is the only one, and it follows over the title bar too.
+        let hidden = || (0..100).any(|_| {
+            sleep(Duration::from_millis(10));
+            let mut now = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+            unsafe { GetCursorInfo(&mut now) != 0 && now.hCursor.is_null() }
+        });
+        unsafe { SetCursorPos(479, 370); SetCursorPos(480, 370); }
+        assert!(hidden());
+        send(WM_NCMOUSEMOVE, HTCAPTION, at_point(280, 85));
+        assert_eq!(*seen.pointer.lock().unwrap(), (200, 15));
 
         let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor); }

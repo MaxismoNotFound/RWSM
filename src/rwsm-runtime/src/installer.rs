@@ -3,7 +3,7 @@
 use crate::apps::{safe_bundle_id, App, Arch, Registry};
 use crate::runtime::{Runtime, State};
 use crate::streamer::Streamer;
-use crate::{child, guest, shell, ssh, win};
+use crate::{child, guest, i18n, shell, ssh, win};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
+use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
 
 const INBOX: &str = "Library/Caches/RWSM/inbox";
 const SCRIPT: &str = "Library/Caches/RWSM/rwsm-install.sh";
@@ -33,6 +34,27 @@ impl Source {
 }
 
 pub struct Installer { root: PathBuf, runtime: Arc<Runtime>, streamer: Arc<Streamer>, apps: Arc<Mutex<Registry>>, busy: AtomicBool, job: Mutex<Job> }
+
+/// An app the user brought in, not one that is part of macOS: from a file, or found in /Applications
+/// (the App Store, an installer inside macOS).
+fn external(source: &Source) -> bool {
+    match source {
+        Source::File(_) => true,
+        Source::Builtin(path) => path.starts_with("/Applications/") && path != "/Applications/Safari.app",
+    }
+}
+
+/// On a thread of its own: the install is done, and the answer can take its time.
+fn offer_desktop_shortcuts(apps: Vec<App>) {
+    std::thread::spawn(move || {
+        i18n::use_users_language();
+        let names = apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+        let question = win::wide(i18n::tr(&format!("Add a desktop shortcut for {names}?")));
+        let style = MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST;
+        if unsafe { MessageBoxW(std::ptr::null_mut(), question.as_ptr(), win::wide("RWSM").as_ptr(), style) } != IDYES { return; }
+        for app in apps { shell::create_shortcuts(&app.name, &app.id, true); }
+    });
+}
 
 /// Safe in a shell command; keeps endings like .tar.gz.
 fn remote_name(name: &str) -> String {
@@ -112,6 +134,7 @@ impl Installer {
     /// The last stage, when it worked.
     fn run(&self, source: &Source, open: bool) -> Result<String, String> {
         if matches!(source, Source::File(path) if !path.exists()) { return Err("That file couldn't be found. It may have been moved.".into()); }
+        if !crate::paths::has_scripts(&self.root) { return Err(crate::paths::INCOMPLETE.into()); }
         self.set(5, "Starting the macOS runtime");
         self.wake()?;
         ssh::exec(&self.root, &format!("mkdir -p ~/{INBOX} {ICONS}"), Duration::from_secs(20));
@@ -134,8 +157,13 @@ impl Installer {
             Source::Builtin(_) => format!("Couldn't add {}: {why}.", source.name()),
             Source::File(path) => format!("Couldn't install {}: {why}.", path.file_stem().unwrap_or_default().to_string_lossy()),
         })?;
-        self.set(85, "Adding to Start menu and Desktop");
-        for (app, icon) in &found { self.add(app, icon); }
+        self.set(85, "Adding to the Start menu");
+        let (external, choice) = (external(source), shell::desktop_choice());
+        for (app, icon) in &found { self.add(app, icon, external && choice == "always"); }
+        if external && choice == "ask" {
+            let without: Vec<App> = found.iter().map(|(app, _)| app.clone()).filter(|app| !shell::on_desktop(&app.name, &app.id)).collect();
+            if !without.is_empty() { offer_desktop_shortcuts(without); }
+        }
         let first = &found[0].0;
         self.job().apps = found.iter().map(|(app, _)| (app.id.clone(), app.name.clone())).collect();
         if open {
@@ -209,7 +237,7 @@ impl Installer {
         Err(if error.is_empty() { "the installer stopped unexpectedly".into() } else { error })
     }
 
-    fn add(&self, app: &App, icon: &str) {
+    fn add(&self, app: &App, icon: &str, on_desktop: bool) {
         let ico = shell::icon_file(&app.id);
         let png = ico.with_extension("png");
         if let Some(folder) = ico.parent() { let _ = fs::create_dir_all(folder); }
@@ -224,7 +252,7 @@ impl Installer {
             apps.upsert(app.clone());
             let _ = apps.save();
         }
-        shell::create_shortcuts(&app.name, &app.id);
+        shell::create_shortcuts(&app.name, &app.id, on_desktop);
     }
 }
 
@@ -235,6 +263,13 @@ mod tests {
     #[test]
     fn names_are_safe_in_macos() {
         for (name, want) in [("App 1.2 (x).tar.gz", "App_1.2__x_.tar.gz"), ("微信;$(rm).dmg", "_____rm_.dmg"), ("", "package")] { assert_eq!(remote_name(name), want); }
+    }
+
+    #[test]
+    fn only_apps_brought_in_are_offered_a_desktop_shortcut() {
+        let builtin = |path: &str| external(&Source::Builtin(path.into()));
+        assert!(external(&Source::File("C:\\a.dmg".into())) && builtin("/Applications/Xcode.app"));
+        assert!(!builtin("/Applications/Safari.app") && !builtin("/System/Applications/Notes.app"));
     }
 
     #[test]

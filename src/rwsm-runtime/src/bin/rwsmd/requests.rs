@@ -13,6 +13,7 @@ use windows_sys::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESS
 use rwsm_runtime::apps::{safe_bundle_id, App};
 use rwsm_runtime::log::{self, Level};
 use rwsm_runtime::runtime::{screen_size, State};
+use rwsm_runtime::streamer::{appearance_change, appearance_kept, keep_appearance};
 use rwsm_runtime::{diagnostics, graphics, guest, host, paths, runtime, shell, storage, vm, win, VERSION};
 
 const MOST: usize = 256 << 10;
@@ -109,9 +110,9 @@ fn url_decode(text: &str) -> String {
 }
 
 fn respond(s: &'static Service, r: &Request) -> Outcome {
-    // One change at a time, while questions are answered in between. The dialog for an app changes nothing.
+    // One change at a time, while questions are answered in between. Dialogs wait for the user outside that.
     static ONE: Mutex<()> = Mutex::new(());
-    let _one = (r.method == "POST" && r.path != "/api/dialog/pick-app").then(|| ONE.lock().unwrap_or_else(|e| e.into_inner()));
+    let _one = (r.method == "POST" && !r.path.starts_with("/api/dialog/")).then(|| ONE.lock().unwrap_or_else(|e| e.into_inner()));
     match (r.method.as_str(), r.path.as_str()) {
         ("GET", "/api/health") => Ok(json!({ "status": "ok", "version": VERSION, "service": "rwsmd" }).into()),
         ("GET", "/api/system") => Ok(host::report(&s.root).0.into()),
@@ -201,6 +202,11 @@ fn respond(s: &'static Service, r: &Request) -> Outcome {
                 &[("macOS Apps & Installers (*.dmg;*.pkg;*.zip;*.gz;*.tgz;*.mpkg)", "*.dmg;*.pkg;*.zip;*.gz;*.tgz;*.mpkg"), ("All Files (*.*)", "*.*")]));
             Ok(match picked { Some(file) => json!({ "ok": true, "path": file.to_string_lossy() }), None => cancelled() }.into())
         }
+        ("POST", "/api/dialog/wallpaper") => {
+            let kinds = [("Pictures (*.jpg;*.jpeg;*.png;*.heic)", "*.jpg;*.jpeg;*.png;*.heic")];
+            let Some(file) = desktop::pick("Choose a wallpaper", &kinds) else { return Ok(cancelled().into()) };
+            change_look(s, "wallpaper", &file.to_string_lossy())
+        }
         ("GET", "/api/apps") => Ok(s.apps().to_json().into()),
         ("GET", "/api/apps/icon") => {
             let id = url_decode(r.query.strip_prefix("id=").unwrap_or(""));
@@ -251,9 +257,9 @@ fn status(s: &Service) -> Value {
     let now = s.runtime.status();
     let (cpus, memory) = s.runtime.resources();
     json!({
-        "state": if now.state == State::Running && !s.streamer.desktop_ready() { "waiting_for_guest" } else { now.state.name() },
+        "state": if s.runtime.stopping() { State::Stopping.name() } else if now.state == State::Running && !s.streamer.desktop_ready() { "waiting_for_guest" } else { now.state.name() },
         "pid": now.pid, "working_set_mb": now.working_set_mb, "vcpus": cpus, "ram_mb": memory, "guest_connected": s.streamer.watching(),
-        "open_windows": s.streamer.window_count(), "compositor_gpu": s.compositor.gpu_name(),
+        "open_windows": s.streamer.window_count(), "compositor_gpu": s.compositor.gpu_name(), "desktop_mode": s.streamer.desktop_mode(),
         "macos": std::fs::read_to_string(paths::config(&s.root, "macos-version")).unwrap_or_default().trim(),
         "graphics_fallback": paths::saved(&s.root, "graphics-fallback.json")["reason"],
     })
@@ -321,11 +327,31 @@ fn setting(s: &'static Service, r: &Request, name: &str) -> Outcome {
         "start-menu-folder" => {
             let answer = save_flag(s, name, switch(&r.body)?)?;
             let apps = s.apps().apps().to_vec();
-            thread::spawn(move || for app in apps { shell::remove_shortcuts(&app.name, &app.id); shell::create_shortcuts(&app.name, &app.id); });
+            thread::spawn(move || for app in apps {
+                let on_desktop = shell::on_desktop(&app.name, &app.id);
+                shell::remove_shortcuts(&app.name, &app.id);
+                shell::create_shortcuts(&app.name, &app.id, on_desktop);
+            });
             Ok(answer)
+        }
+        "desktop-shortcuts" if get => Ok(json!({ "setting": shell::desktop_choice() }).into()),
+        "desktop-shortcuts" => {
+            let want = r.body.trim();
+            if !["ask", "always", "never"].contains(&want) { return Err(bad("Send ask, always or never.")); }
+            let file = paths::config(&s.root, name);
+            std::fs::create_dir_all(file.parent().unwrap()).and_then(|_| std::fs::write(file, format!("{want}\n"))).map_err(|e| Refusal(500, e.to_string()))?;
+            done()
         }
         "desktop-mode" if get => on(s.streamer.desktop_mode()),
         "desktop-mode" => { s.streamer.set_desktop_mode(switch(&r.body)?); done() }
+        // Asking must not wake a macOS that is off or paused.
+        "appearance" if get && !running(s) => Ok(appearance_kept(&s.root).into()),
+        "appearance" if get => Ok(s.streamer.appearance("").ok_or(Refusal(500, "macOS didn't answer.".into()))?.into()),
+        "appearance" => {
+            let change = r.body.trim();
+            let (name, value) = change.split_once(' ').filter(|_| appearance_change(change).is_some()).ok_or(bad("RWSM doesn't know that setting."))?;
+            change_look(s, name, value)
+        }
         "ui-scale" if get => Ok(json!({
             "setting": desktop::ui_scale_setting(s), "scale": (s.compositor.scale() * 100.0).round() as u32, "windows": desktop::windows_scale(),
         }).into()),
@@ -383,6 +409,15 @@ fn setting(s: &'static Service, r: &Request, name: &str) -> Outcome {
     }
 }
 
+fn running(s: &Service) -> bool { s.runtime.status().state == State::Running && s.streamer.desktop_ready() }
+
+/// Made at once in a running macOS; else kept until it runs, which this never starts.
+fn change_look(s: &Service, name: &str, value: &str) -> Outcome {
+    if running(s) { return Ok(s.streamer.change_appearance(name, value).ok_or(Refusal(500, "macOS didn't take the change.".into()))?.into()); }
+    if !keep_appearance(&s.root, name, value) { return Err(Refusal(500, "RWSM couldn't save the setting.".into())); }
+    Ok(appearance_kept(&s.root).into())
+}
+
 /// "<bus> <address> <product> [<vendor>]"; Apple's without a vendor.
 fn usb_device(body: &str) -> Option<Value> {
     let numbers = body.split_whitespace().map(|n| n.parse::<u16>().ok()).collect::<Option<Vec<_>>>()?;
@@ -419,7 +454,7 @@ fn launch(s: &'static Service, app: &App) -> Outcome {
     }
     // With less, macOS runs out of memory while Xcode indexes or builds, and Xcode quits.
     let hint = if app.id == "com.apple.dt.Xcode" && s.runtime.resources().1 < 8192 {
-        "Xcode works best with at least 8 GB of memory for macOS. You can change this in Settings > Resources."
+        "Xcode works best with at least 8 GB of memory for macOS. You can change this in Settings > macOS."
     } else { "" };
     Ok(json!({ "ok": true, "hint": hint, "dispatched": sent.is_ok(), "runtime_state": s.runtime.status().state.name() }).into())
 }

@@ -147,12 +147,16 @@ fn compact_requested(marker: &str) -> bool { marker.trim_end_matches(['\r', '\n'
 
 /// Times are win::ticks(); 0 is "not now".
 #[derive(Default)]
-struct Upkeep { paused_at: u64, idle_since: u64, gpu_checked: u64, driver_checked: u64, fitting: Fitting, memory_checked: u64, leaking: u32, stop_failed: u32, compact_tries: u32 }
+struct Upkeep { paused_at: u64, idle_since: u64, gpu_checked: u64, driver_checked: u64, fitting: Fitting, memory_checked: u64, leaking: u32, stop_failed: u32, compact_tries: u32, was_up: bool }
 
 impl Upkeep {
     fn tick(&mut self, s: &Service) {
         let state = s.runtime.status().state;
         let now = win::ticks();
+        // Settings > Appearance: once each time macOS comes up or wakes.
+        let up = state == State::Running && s.streamer.desktop_ready() && s.flag("runtime-ready.json");
+        if up && !self.was_up { s.streamer.sync_appearance(); }
+        self.was_up = up;
         if state != State::Paused { self.paused_at = 0; }
         // Settings > Free memory when idle: a pause keeps macOS's memory. Ten minutes after its last use.
         if self.paused_at != 0 && now - self.paused_at > 7 * MINUTE_MS && s.flag("idle-shutdown") && !s.busy() {
@@ -279,8 +283,8 @@ const ALWAYS: [(&str, &str); 6] = [
 
 fn listed(out: &str) -> Vec<(&str, &str)> { out.lines().filter_map(|l| l.strip_prefix("APP|")?.split_once('|')).filter(|(id, _)| !id.is_empty()).collect() }
 
-/// Apps the App Store or an installer inside macOS put there join the library, the Start menu and the
-/// Desktop. Those the user took off the library stay off.
+/// Apps the App Store or an installer inside macOS put there join the library and the Start menu.
+/// Those the user took off the library stay off.
 fn add_new_apps(s: &Service) {
     if !s.streamer.watching() || s.streamer.setup_active() || s.installer.busy() || !s.flag("runtime-ready.json") { return; }
     let Some((0, out)) = s.streamer.quietly("(setopt null_glob; for a in /Applications/*.app /Applications/*/*.app; do [ -L \"$a\" ] && continue; \

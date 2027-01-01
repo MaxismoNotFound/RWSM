@@ -232,3 +232,65 @@ d12|$1 Apps
 220|Die kompatible Grafik ist aktiv, weil Windows keinen Vulkan-Treiber für die Grafik dieses PCs hat. Installieren Sie den neuesten Grafiktreiber und schalten Sie die GPU-Beschleunigung dann wieder ein.
 221|Die kompatible Grafik ist aktiv, weil der Grafiktreiber des PCs abgestürzt ist. Installieren Sie den neuesten Grafiktreiber und schalten Sie die GPU-Beschleunigung dann wieder ein.
 222|Um USB-Geräte mit macOS zu verbinden, installieren Sie UsbDk (github.com/daynix/UsbDk) unter Windows und starten Sie Windows neu.
+223|Ihr Mac: Erscheinungsbild, Leistung, Passwort und Speicher.
+224|Erscheinungsbild
+225|Leistung
+226|CPU-Kerne
+227|Passwort und Speicher
+228|Ihre Änderungen werden gespeichert und übernommen, sobald macOS wieder läuft.
+229|macOS läuft nicht
+230|macOS hat die Änderung nicht übernommen.
+231|Automatisch
+232|Dunkel
+233|Liquid Glass
+234|Klar
+235|Getönt
+236|RWSM reduziert die Transparenz, um die Grafik zu entlasten; dadurch ist das Glas nicht zu sehen. Deaktivieren Sie dazu in macOS „Transparenz reduzieren“: Systemeinstellungen > Bedienungshilfen > Anzeige.
+237|Akzentfarbe
+238|Mehrfarbig
+239|Blau
+240|Violett
+241|Pink
+242|Rot
+243|Orange
+244|Gelb
+245|Grün
+246|Graphit
+247|Symbol- und Widgetstil
+248|Wie App-Symbole und Widgets in macOS aussehen.
+249|Standard
+250|Symbolgröße in der Seitenleiste
+251|Im Finder und in anderen Apps mit Seitenleiste.
+252|Klein
+253|Mittel
+254|Groß
+255|Rollbalken einblenden
+256|In Mac-Apps.
+257|Automatisch
+258|Beim Scrollen
+259|Immer
+260|Hintergrundbild
+261|Bild auswählen …
+262|Das Bild auf dem Schreibtisch des Mac.
+263|Wird im Mac-Modus angezeigt. App-Fenster haben einen einfarbigen Hintergrund.
+264|Über RWSM
+265|Version
+266|Grafik
+267|Dieser PC
+268|RWSM-Ordner
+269|Der Ordner konnte nicht geöffnet werden.
+270|Open Source
+271|macOS gehört Apple; RWSM ist von Apple und Microsoft unabhängig.
+272|Lizenzen
+273|Diese Kopie von RWSM ist unvollständig: Benötigte Dateien fehlen. Installieren Sie RWSM mit dem Setup-Programm oder entpacken Sie das ganze ZIP-Archiv, nicht nur die Programme.
+274|RWSM konnte die Einstellung nicht speichern.
+275|Desktopverknüpfungen
+276|Ob eine Mac-App, die Sie installieren, auch eine Verknüpfung auf dem Desktop bekommt. Im Startmenü ist sie immer.
+277|Fragen
+278|Nie
+279|Transparenz reduzieren
+280|Deckende statt durchscheinender Hintergründe, das entlastet die Grafik. Geöffnete Mac-Apps ändern sich, wenn Sie sie neu öffnen.
+281|„Transparenz reduzieren“ ist aktiviert, daher ist das Glas nicht zu sehen. Schalten Sie es unten aus, um es zu sehen.
+282|Schneller Schreibtisch
+283|Wird zum Startmenü hinzugefügt
+d13|Desktopverknüpfung für $1 erstellen?

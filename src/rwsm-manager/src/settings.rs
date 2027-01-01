@@ -9,13 +9,10 @@ use serde_json::{json, Value};
 use windows_reactor::*;
 use windows_sys::Win32::Foundation::FILETIME;
 
-const PAGES: [(&str, &str, &str); 8] = [
+const PAGES: [(&str, &str, &str); 5] = [
     ("General", "How RWSM starts and where your Mac apps show up.", "\u{E713}"),
-    ("macOS", "Your Mac, its version and its storage.", "\u{E7F4}"),
-    ("Mac mode", "Use macOS as a Mac: its whole desktop in one window.", "\u{E737}"),
-    ("Performance", "Memory, processor, screen size and graphics for macOS.", "\u{EC4A}"),
+    ("macOS", "Your Mac: its appearance, performance, password and storage.", "\u{E7F4}"),
     ("Devices & files", "iPhone, iPad, Bluetooth and your Windows files.", "\u{E8EA}"),
-    ("Runtime password", "The password Mac apps ask for.", "\u{E8D7}"),
     ("Updates", "Keep RWSM up to date.", "\u{E895}"),
     ("Help", "Reports and repairs when something doesn't work.", "\u{E897}"),
 ];
@@ -25,6 +22,7 @@ const PANE: f64 = 296.0;
 
 // Timer keys.
 const UPDATE: usize = 102;
+const LOOK: usize = 103;
 
 /// What rwsmd last answered, and what's picked but not applied yet.
 #[derive(Default)]
@@ -33,6 +31,7 @@ pub struct State {
     on: [bool; 6],          // SWITCHES
     idle_recommended: bool,
     scale: Value,
+    shortcuts: Value,
     resources: Value,
     memory: String,
     cpus: String,
@@ -51,6 +50,7 @@ pub struct State {
     password_message: String,
     password_busy: bool,
     update: Value,
+    look: Value,            // what macOS has chosen in its appearance settings
 }
 
 // ---------- the pages ----------
@@ -62,15 +62,9 @@ pub fn view(a: &App, cx: &mut Vx) -> View {
     let cards = match s.page {
         0 => vec![general(a, cx)],
         1 => macos(a, cx),
-        2 => mac_mode(s, cx),
-        3 => vec![performance(s, cx)],
-        4 => devices(s, cx),
-        5 => vec![password(s, cx)],
-        6 => vec![updates(s, cx)],
-        _ => vec![ui::card(vec![ui::row(strong("Diagnostic report").into(), vec![small("Collects logs, with your user name and file paths removed.").into()],
-            vec![button(cx, "Save", |_, c| task(c, || api::post("/api/diagnostics/export", ""), |a, c, r| {
-                if r.ok() { a.toast(c, &format!("Report saved to {}", r.s("path")), Tone::Ok) } else { a.toast(c, "Couldn't save the report.", Tone::Bad) }
-            })).into()])])],
+        2 => devices(s, cx),
+        3 => vec![updates(s, cx)],
+        _ => help(a, cx),
     };
     let (name, about, _) = PAGES[s.page];
     let mut parts: Vec<View> = vec![ui::title(name).into(), ui::soft(about).margin(Thickness::new(0.0, 0.0, 0.0, 10.0)).into()];
@@ -108,12 +102,15 @@ fn general(a: &App, cx: &Vx) -> Option<View> {
         row("Free memory when idle", if s.idle_recommended { "Recommended on this PC: shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Gives its memory back to Windows; the next app takes longer to open." }
             else { "Shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. The next app takes longer to open." }, vec![switch(s, cx, IDLE, "Free memory when idle")]),
         row("Stop when closed", "When you close this window and no Mac app is open, shut macOS down and stop RWSM in the background. The next app takes longer to open.", vec![switch(s, cx, QUIT, "Stop when closed")]),
+        row("Desktop shortcuts", "Whether a Mac app you install also gets a shortcut on your desktop. It is always in the Start menu.", vec![ui::choose(cx, "Desktop shortcuts",
+            &[("ask", "Ask"), ("always", "Always"), ("never", "Never")].map(|(v, l)| (v.to_string(), l.to_string())), s.shortcuts.s("setting"), set_shortcuts).min_width(120.0).into()]),
         row("Mac app size", &note, vec![ui::choose(cx, "Mac app size", &scales, s.scale.s("setting"), set_scale).min_width(120.0).into()]),
         row("Language", "The language of this window.", vec![crate::languages(cx).min_width(180.0).into()]),
     ])
 }
 
 fn macos(a: &App, cx: &Vx) -> Vec<Option<View>> {
+    let s = &a.set;
     let (tone, state, _) = library::status(&a.lib);
     let version = match a.lib.macos.as_str() { "" => "macOS".into(), v if v.starts_with("26.") => format!("macOS Tahoe {v}"), v => format!("macOS {v}") };
     let (used, ram) = a.lib.memory;
@@ -131,7 +128,9 @@ fn macos(a: &App, cx: &Vx) -> Vec<Option<View>> {
         ProgressBar::new().automation_name(tr("Memory")).value(if ram > 0.0 { (used / ram * 100.0).min(100.0) } else { 0.0 }).into(),
     ]).margin(Thickness::xy(18.0, 16.0));
 
-    vec![Some(ui::panel(runtime)), card(vec![
+    let mut page = vec![Some(ui::panel(runtime)), heading("Appearance"), appearance(a, cx), heading("Mac mode"), mac_mode(s, cx),
+        heading("Performance"), performance(s, cx), heading("Password and storage"), password(s, cx)];
+    page.push(card(vec![
         a.lib.storage.as_ref().and_then(|d| {
             let kind = match d.s("bus") { "nvme" => " (NVMe SSD)", "usb" => " (USB drive)", _ => "" };
             let note = if d.b("slow") { format!("The runtime is on a hard disk ({}). Mac apps start much faster from an SSD.", d.s("drive")) } else { format!("The runtime is on {}{kind}.", d.s("drive")) };
@@ -141,20 +140,155 @@ fn macos(a: &App, cx: &Vx) -> Vec<Option<View>> {
             })).tooltip(tr("Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open."))])
         }),
         row("Repair macOS", "Installs macOS again. Files in your Windows folders are kept.", vec![button(cx, "Repair", |a, c| a.go(c, Page::Setup)).into()]),
-    ])]
+    ]));
+    page
 }
 
-fn mac_mode(s: &State, cx: &Vx) -> Vec<Option<View>> {
-    vec![card(vec![
+fn heading(name: &str) -> Option<View> {
+    Some(strong(name).font_size(16.0).automation_heading_level(AutomationHeadingLevel::Level2).margin(Thickness::new(0.0, 14.0, 0.0, 0.0)).into())
+}
+
+fn mac_mode(s: &State, cx: &Vx) -> Option<View> {
+    let on = s.on[DESKTOP];
+    card(vec![
         row("Mac mode", "Show the whole macOS desktop, with its menu bar, Dock and desktop icons, in one window, instead of giving each Mac app its own Windows window.", vec![switch(s, cx, DESKTOP, "Mac mode")]),
-        s.on[DESKTOP].then(|| row("Mac desktop", "Brings the Mac desktop window back after you close it. Opening a Mac app does too.", vec![
+        on.then(|| row("Mac desktop", "Brings the Mac desktop window back after you close it. Opening a Mac app does too.", vec![
             button(cx, "Open", |_, c| task(c, || api::post("/api/desktop/open", ""), |a, c, r| if !r.ok() { a.toast(c, &r.error_or("Couldn't open the macOS desktop."), Tone::Bad); })).into(),
         ])).flatten(),
-    ]), card(vec![
-        row("Fullscreen", "F11 or Alt+Enter switches the Mac desktop between a window and the whole screen.", vec![]),
-        row("Closing the window", "Closing it only hides the desktop: your Mac apps keep running, and macOS rests when nothing is open.", vec![]),
-        row("Screen size", "Settings > Performance > Mac screen sets the desktop's size. This PC's own screen size fills a monitor without black bars.", vec![]),
-    ])]
+        on.then(|| row("Fullscreen", "F11 or Alt+Enter switches the Mac desktop between a window and the whole screen.", vec![])).flatten(),
+        on.then(|| row("Closing the window", "Closing it only hides the desktop: your Mac apps keep running, and macOS rests when nothing is open.", vec![])).flatten(),
+    ])
+}
+
+// ---------- appearance, as macOS' own System Settings has it ----------
+const ACCENTS: [(&str, &str, (u8, u8, u8)); 9] = [
+    ("multicolor", "Multicolor", (0, 0, 0)), ("4", "Blue", (0, 122, 255)), ("5", "Purple", (149, 61, 150)), ("6", "Pink", (247, 79, 158)),
+    ("0", "Red", (255, 82, 87)), ("1", "Orange", (247, 130, 27)), ("2", "Yellow", (255, 198, 0)), ("3", "Green", (98, 186, 70)), ("-1", "Graphite", (140, 140, 140)),
+];
+
+const LIGHT: Color = Color::rgb(236, 236, 240);
+const DARK: Color = Color::rgb(44, 44, 48);
+
+/// A small picture of a Mac window on a desktop.
+fn thumbnail(desk: Color, window: Color) -> View {
+    let window = Border::new().width(40.0).height(26.0).corner_radius(4.0).background(window).margin(Thickness::new(16.0, 12.0, 0.0, 0.0));
+    Border::new().width(64.0).height(42.0).corner_radius(6.0).background(desk).content(window).into()
+}
+
+fn appearance_picture(value: &str) -> View {
+    let (blue, white, black) = (Color::rgb(64, 140, 230), Color::rgb(255, 255, 255), Color::rgb(30, 30, 32));
+    match value {
+        "light" => thumbnail(LIGHT, white),
+        "dark" => thumbnail(DARK, black),
+        "clear" => thumbnail(blue, Color::argb(70, 255, 255, 255)),
+        "tinted" => thumbnail(blue, Color::argb(190, 255, 255, 255)),
+        // Auto: half of each.
+        _ => Grid::new().width(64.0).height(42.0).columns([GridLength::STAR, GridLength::STAR]).children((
+            Border::new().background(LIGHT).corner_radius(CornerRadius::new(6.0, 0.0, 0.0, 6.0)),
+            Border::new().background(DARK).corner_radius(CornerRadius::new(0.0, 6.0, 6.0, 0.0)).grid_column(1),
+        )).into(),
+    }
+}
+
+/// One choice among pictures.
+fn tiles(cx: &Vx, key: &'static str, all: &[(&'static str, &str)], now: &str) -> View {
+    ui::line(20.0, all.iter().map(|&(value, label)| {
+        let picture = ui::column(6.0, vec![appearance_picture(value), small(label).horizontal_alignment(HorizontalAlignment::Center).into()]);
+        RadioButton::new().group_name(key).automation_name(tr(label)).is_checked(value == now).content(picture)
+            .on_checked(on_value(cx, move |a, c, _: Option<bool>| change(a, c, key, value.to_string()))).into()
+    }).collect()).into()
+}
+
+fn dot(color: (u8, u8, u8)) -> Border { Border::new().width(18.0).height(18.0).corner_radius(9.0).background(Color::rgb(color.0, color.1, color.2)) }
+
+fn accents(cx: &Vx, now: &str) -> View {
+    let dots = ui::line(2.0, ACCENTS.iter().map(|&(value, label, color)| {
+        let face: View = if value == "multicolor" {
+            // Four of the colors in one dot.
+            let part = |n: usize| { let c = ACCENTS[n].2; Border::new().width(8.0).height(8.0).corner_radius(4.0).background(Color::rgb(c.0, c.1, c.2)) };
+            ui::column(2.0, vec![ui::line(2.0, vec![part(1).into(), part(4).into()]).into(), ui::line(2.0, vec![part(6).into(), part(7).into()]).into()]).width(18.0).into()
+        } else { dot(color).into() };
+        let ring = Border::new().padding(Thickness::xy(3.0, 3.0)).corner_radius(14.0).border_thickness(2.0)
+            .border_brush(if value == now { Brush::from(ThemeBrush::PrimaryText) } else { Color::argb(0, 0, 0, 0).into() }).content(face);
+        Button::new().style(ButtonStyle::Subtle).padding(Thickness::xy(2.0, 2.0)).content(ring).automation_name(tr(label))
+            .on_click(on(cx, move |a, c| change(a, c, "accent", value.to_string()))).tooltip(tr(label))
+    }).collect());
+    let chosen = ACCENTS.iter().find(|c| c.0 == now).map_or("", |c| c.1);
+    ui::column(4.0, vec![dots.into(), ui::live(chosen).into()]).into()
+}
+
+fn appearance(a: &App, cx: &Vx) -> Option<View> {
+    let (s, look) = (&a.set, &a.set.look);
+    let off = look["ready"] == Value::Bool(false) || !a.lib.awake();
+    let picker = |name: &str, key: &'static str, all: &[(&str, &str)]| -> Vec<View> {
+        let all: Vec<_> = all.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect();
+        vec![ui::choose(cx, name, &all, look.s(key), move |a, c, v| change(a, c, key, v)).min_width(150.0).into()]
+    };
+    let glass = (!look.s("glass").is_empty()).then(|| {
+        let mut under = vec![tiles(cx, "glass", &[("clear", "Clear"), ("tinted", "Tinted")], look.s("glass"))];
+        if look.s("transparency") == "1" {
+            under.insert(0, small("Reduce transparency is on, which hides the glass. Turn it off below to see it.").into());
+        }
+        ui::row(strong("Liquid Glass").into(), under, vec![])
+    });
+    let title = |p: &str| std::path::Path::new(p).file_stem().map_or(String::new(), |n| n.to_string_lossy().trim_start_matches("RWSM-").into());
+    let mut pictures: Vec<_> = look["pictures"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|p| (p.to_string(), title(p))).collect();
+    // One of the user's own, from the button, is listed while it is the wallpaper.
+    let now = look.s("wallpaper");
+    if !now.is_empty() && pictures.iter().all(|p| p.0 != now) { pictures.push((now.to_string(), title(now))); }
+    let mut wallpaper: Vec<View> = vec![];
+    if !pictures.is_empty() {
+        wallpaper.push(ui::choose(cx, "Wallpaper", &pictures, look.s("wallpaper"), |a, c, v| change(a, c, "wallpaper", v)).min_width(150.0).into());
+    }
+    wallpaper.push(button(cx, "Choose a picture…", |_, c| task(c, || api::post("/api/dialog/wallpaper", ""), |a, c, r| {
+        if r.b("cancelled") { return; }
+        took(a, c, r);
+    })).into());
+    let note = if s.on[DESKTOP] { "The picture on the Mac's desktop." } else { "Shows in Mac mode. App windows have a plain backdrop." };
+    card(vec![
+        off.then(|| row("macOS isn't running", "Your changes are saved and applied when macOS runs again.", vec![])).flatten(),
+        Some(ui::row(strong("Appearance").into(), vec![tiles(cx, "theme", &[("auto", "Auto"), ("light", "Light"), ("dark", "Dark")], look.s("theme"))], vec![])),
+        glass,
+        row("Reduce transparency", "Solid backgrounds instead of see-through ones, which saves graphics work. Mac apps that are open change when you reopen them.", vec![
+            ToggleSwitch::new().automation_name(tr("Reduce transparency")).is_on(look.s("transparency") == "1").on_content(tr("On")).off_content(tr("Off")).min_width(0.0)
+                .on_toggled(on_value(cx, |a, c, on: bool| {
+                    // Unknown counts as off, so drawing the switch changes nothing.
+                    if (a.set.look.s("transparency") == "1") != on { change(a, c, "transparency", if on { "1" } else { "0" }.into()) }
+                })).into(),
+        ]),
+        Some(ui::row(strong("Accent color").into(), vec![accents(cx, look.s("accent"))], vec![])),
+        row("Icon & widget style", "How app icons and widgets look in macOS.", picker("Icon & widget style", "icons", &[("default", "Default"), ("dark", "Dark"), ("clear", "Clear"), ("tinted", "Tinted")])),
+        row("Sidebar icon size", "In Finder and other apps with a sidebar.", picker("Sidebar icon size", "sidebar", &[("1", "Small"), ("2", "Medium"), ("3", "Large")])),
+        row("Show scroll bars", "In Mac apps.", picker("Show scroll bars", "scrollbars", &[("Automatic", "Automatically"), ("WhenScrolling", "When scrolling"), ("Always", "Always")])),
+        row("Wallpaper", note, wallpaper),
+    ])
+}
+
+fn refresh_look(cx: &Cx) {
+    task(cx, || api::get("/api/settings/appearance"), |a, cx, r| {
+        if let Some(r) = r { a.set.look = r; }
+        watch_look(a, cx);
+    });
+}
+
+/// While macOS isn't running its values are asked for again, so that they are its own when it is.
+fn watch_look(a: &mut App, cx: &Cx) {
+    if a.page != Page::Settings { return a.cancel(LOOK); }
+    a.after(cx, LOOK, 3000, |a, c| if a.set.look.b("ready") && a.lib.awake() { watch_look(a, c) } else { refresh_look(c) });
+}
+
+fn change(a: &mut App, cx: &Cx, key: &'static str, value: String) {
+    // A control also says so when it's only drawn that way.
+    if a.set.look.s(key) == value { return; }
+    a.set.look[key] = json!(value);
+    task(cx, move || api::post("/api/settings/appearance", &format!("{key} {value}")), took);
+}
+
+/// macOS' answer to a change: everything it has chosen now.
+fn took(a: &mut App, cx: &Cx, r: Option<Value>) {
+    if r.ok() { a.set.look = r.unwrap_or_default(); return; }
+    a.toast(cx, &r.error_or("Couldn't change the setting."), Tone::Bad);
+    refresh_look(cx);
 }
 
 fn performance(s: &State, cx: &Vx) -> Option<View> {
@@ -246,6 +380,39 @@ fn password(s: &State, cx: &Vx) -> Option<View> {
     ui::card(vec![ui::row(strong("Runtime password").into(), under, vec![])])
 }
 
+fn help(a: &App, cx: &Vx) -> Vec<Option<View>> {
+    let s = &a.set;
+    let report = card(vec![row("Diagnostic report", "Collects logs, with your user name and file paths removed.",
+        vec![button(cx, "Save", |_, c| task(c, || api::post("/api/diagnostics/export", ""), |a, c, r| {
+            if r.ok() { a.toast(c, &format!("Report saved to {}", r.s("path")), Tone::Ok) } else { a.toast(c, "Couldn't save the report.", Tone::Bad) }
+        })).into()])]);
+
+    let about = ui::line(16.0, vec![ui::logo(48.0), ui::column(2.0, vec![
+        strong("RWSM").font_size(20.0).into(),
+        ui::soft("Rust Windows Subsystem for macOS").into(),
+    ]).vertical_alignment(VerticalAlignment::Center).into()]);
+    let value = |name: &str, value: String| (!value.is_empty()).then(|| ui::row(strong(name).into(), vec![], vec![ui::soft(&value).into()]));
+    let (cores, memory) = (s.resources.n("host_cpus"), (s.resources.n("host_mib") / 1024.0).round());
+    let link = |name: &str, to: &str| -> View {
+        HyperlinkButton::new().content(tr(name)).navigate_uri(to).expect("a valid address").into()
+    };
+    let info = card(vec![
+        Some(about.into()),
+        value("Version", rwsm_runtime::VERSION.into()),
+        value("macOS", a.lib.macos.clone()),
+        value("Graphics", s.graphics.s("gpu").into()),
+        value("This PC", if cores > 0.0 { format!("{memory} GB · {cores} {}", tr("CPU cores")) } else { String::new() }),
+        row("RWSM folder", &paths::root().display().to_string(), vec![button(cx, "Open", |a, c| {
+            if std::process::Command::new("explorer").arg(paths::root()).spawn().is_err() { a.toast(c, "Couldn't open the folder.", Tone::Bad); }
+        }).into()]),
+        row("Open source", "macOS belongs to Apple; RWSM is independent of Apple and Microsoft.", vec![
+            link("GitHub", "https://github.com/MaxismoNotFound/RWSM"),
+            link("Licences", "https://github.com/MaxismoNotFound/RWSM/blob/main/THIRD_PARTY_NOTICES.md"),
+        ]),
+    ]);
+    vec![report, heading("About RWSM"), info]
+}
+
 fn updates(s: &State, cx: &Vx) -> Option<View> {
     let u = &s.update;
     let (note, action) = update_note(u);
@@ -265,9 +432,12 @@ pub fn opened(a: &mut App, cx: &Cx) {
     refresh_graphics(cx);
     refresh_update(cx);
     refresh_scale(cx);
+    refresh_shortcuts(cx);
+    refresh_look(cx);
 }
 
 pub fn closed(a: &mut App) {
+    a.cancel(LOOK);
     let s = &mut a.set;
     s.password = None;
     s.form = false;
@@ -293,12 +463,26 @@ const AUTO_UPDATE: usize = 4;
 const QUIT: usize = 5;
 
 fn switch(s: &State, cx: &Vx, n: usize, name: &str) -> View {
-    ToggleSwitch::new().automation_name(tr(name)).is_on(s.on[n]).on_content(tr("On")).off_content(tr("Off"))
+    // WinUI keeps 154 wide even around a short On/Off, which left the switches short of the right edge of the others.
+    ToggleSwitch::new().automation_name(tr(name)).is_on(s.on[n]).on_content(tr("On")).off_content(tr("Off")).min_width(0.0)
         .on_toggled(on_value(cx, move |a, c, on| flip(a, c, n, on))).into()
 }
 
+/// Mac mode on the home page: a switch without words.
+pub fn mac_mode_toggle(a: &App, cx: &Vx) -> ToggleSwitch {
+    ToggleSwitch::new().automation_name(tr("Mac mode")).is_on(a.set.on[DESKTOP]).on_content("").off_content("").min_width(0.0)
+        .on_toggled(on_value(cx, |a, c, on| flip(a, c, DESKTOP, on)))
+}
+
+/// As the service says, for that switch.
+pub fn mac_mode_is(s: &mut State, on: bool) { s.on[DESKTOP] = on; }
+
 /// What the service then says is what the switch shows.
 fn flip(a: &mut App, cx: &Cx, n: usize, on: bool) {
+    // A switch also says so when it's only drawn that way.
+    if a.set.on[n] == on { return; }
+    // An answer on its way from before would put the switch back.
+    a.lib.forget_pending();
     a.set.on[n] = on;
     let s = &SWITCHES[n];
     task(cx, move || api::post(s.path, if on { "on" } else { "off" }), move |a, cx, r| {
@@ -326,6 +510,17 @@ fn set_scale(a: &mut App, cx: &Cx, want: String) {
     task(cx, move || api::post("/api/settings/ui-scale", &want), |a, cx, r| {
         if !r.ok() { a.toast(cx, "Couldn't change the size.", Tone::Bad); }
         refresh_scale(cx);
+    });
+}
+
+fn refresh_shortcuts(cx: &Cx) { task(cx, || api::get("/api/settings/desktop-shortcuts"), |a, _, r| if let Some(r) = r { a.set.shortcuts = r; }); }
+
+fn set_shortcuts(a: &mut App, cx: &Cx, want: String) {
+    if a.set.shortcuts.s("setting") == want { return; }
+    a.set.shortcuts["setting"] = json!(want);
+    task(cx, move || api::post("/api/settings/desktop-shortcuts", &want), |a, cx, r| {
+        if !r.ok() { a.toast(cx, FAILED, Tone::Bad); }
+        refresh_shortcuts(cx);
     });
 }
 

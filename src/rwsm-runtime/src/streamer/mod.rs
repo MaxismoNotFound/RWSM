@@ -15,6 +15,7 @@ mod watch;
 
 use crate::compositor::{Compositor, Kind, Rect};
 use crate::{apps, paths, win};
+pub use guest::{appearance_change, appearance_kept, keep_appearance};
 use guest::Shell;
 use input::Event;
 use pixels::Frame;
@@ -413,7 +414,9 @@ impl Streamer {
 
     /// Desktop mode with its window on the whole screen, until the user leaves fullscreen or closes it.
     pub fn open_full_screen(&self) {
-        self.change_desktop_mode(true, true);
+        // A Mac mode that is on already stays on after the fullscreen.
+        let once = !self.desktop_mode() || self.full_screen.load(Relaxed);
+        self.change_desktop_mode(true, once);
         self.show_desktop();
         self.compositor.set_fullscreen(BASE | DESKTOP as u64, true);   // the window may be open already
     }
