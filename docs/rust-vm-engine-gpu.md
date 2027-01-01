@@ -47,7 +47,7 @@ A command is what it is, its length with this header, its number in the channel,
 | `0x20` | 0 | end of a task: number |
 | `0x37` | 1 | work for the GPU (see "The work") |
 | `0x39` | 2 | memory was mapped: task, address (8 bytes), length (8 bytes), whole pages. The page table has it already |
-| `0x22` | 2 | memory is about to be unmapped: the same content. The page table still has it, so the PC has to be done with it before this command counts as finished |
+| `0x22` | 2 | memory is about to be unmapped: the same content. The page table still has it, except when a program was killed: then it may already be gone. The PC has to be done with it before this command counts as finished |
 | `0x25` | 2 | end of an object: task, object. Its description is still there. `0x22` for its memory follows |
 | `0x28` | 2 | end of a state object: task, kind, 12, object. Kind `0x3ea` depth and stencil, `0x3eb` sampler, `0x3ed` shader function, `0x3ee` compute pipeline, `0x3ef` render pipeline, `0x3f1` fence. Buffers, textures and views use `0x25` |
 | `0x36` | 2 | end of a shared picture: its object in task 0, 0 |
