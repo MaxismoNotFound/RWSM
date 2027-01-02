@@ -270,14 +270,14 @@ dependencies = [
 
 [[package]]
 name = "rwsm-gpu"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "ash",
 ]
 
 [[package]]
 name = "rwsm-kext"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "rwsm-manager"
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "rwsm-runtime"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "crc32fast",
  "fatfs",
@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "rwsm-vm"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "rwsm-gpu",
  "rwsm-runtime",

@@ -109,6 +109,8 @@ pub struct Frame { vulkan: Arc<Vulkan>, pool: vk::CommandPool, pub cmd: vk::Comm
 /// Memory for what a frame writes, in blocks of this size.
 const BLOCK: u64 = 1 << 20;
 pub const QUERIES: u32 = 512;
+/// Most pieces of work in one list of commands, and how long the first one may wait for the others. Giving a list to the GPU takes longer than most pieces do: a picture with glass has over 100 of them.
+const TOGETHER: (u32, Duration) = (32, Duration::from_micros(150));
 
 impl Frame {
     fn new(v: &Arc<Vulkan>) -> Result<Frame> { unsafe {
@@ -187,7 +189,8 @@ pub struct Renderer {
     pub vulkan: Arc<Vulkan>, folder: Option<PathBuf>, kept: HashMap<(u32, u32), Slot>, /** Shared pictures, one for each plane and size in which they are used. */ pictures: HashMap<u32, (Object, Vec<Arc<Pic>>)>, samplers: HashMap<Sampling, Arc<pipeline::Sampler>>, zeros: Arc<Buffer>,
     flying: VecDeque<Frame>, spare: Vec<Frame>, last: u64, turn: u64, open: HashMap<u32, crate::draw::Open>, lists: HashMap<u32, Vec<(u32, u64)>>, jobs: Sender<Job>, said: HashSet<String>, say: Box<dyn Fn(&str) + Send>, gone: Option<Instant>, /// Where the screen's picture goes.
     screen: Option<Arc<Mutex<Screen>>>, /// What the GPU gives back and isn't in the Mac's memory yet.
-    late: Lates,
+    late: Lates, /// The list that is being written, with how many pieces of work, and since when.
+    now: Option<(Frame, u32, Instant)>,
 }
 
 fn zeros(v: &Arc<Vulkan>) -> Result<Arc<Buffer>> { let b = Buffer::new(v, 65536, Where::Both)?; b.write(0, &[0; 65536]); Ok(Arc::new(b)) }
@@ -202,16 +205,16 @@ impl Renderer {
             // They end with the renderer.
             std::thread::Builder::new().name("pipelines".into()).spawn(move || loop { let Ok(job) = ({ take.lock().unwrap().recv() }) else { return }; match job { Job::Render(p) => p.prepare(), Job::Compute(p) => { p.parts(); } } }).map_err(|e| e.to_string())?;
         }
-        Ok(Renderer { zeros: zeros(&vulkan)?, vulkan, folder, kept: HashMap::new(), pictures: HashMap::new(), samplers: HashMap::new(), flying: VecDeque::new(), spare: vec![], last: 0, turn: 0, open: HashMap::new(), lists: HashMap::new(), jobs, said: HashSet::new(), say, gone: None, screen: None, late: Default::default() })
+        Ok(Renderer { zeros: zeros(&vulkan)?, vulkan, folder, kept: HashMap::new(), pictures: HashMap::new(), samplers: HashMap::new(), flying: VecDeque::new(), spare: vec![], last: 0, turn: 0, open: HashMap::new(), lists: HashMap::new(), jobs, said: HashSet::new(), say, gone: None, screen: None, late: Default::default(), now: None })
     }
 
     /// One line in the log, the first time.
     pub fn say(&mut self, text: String) { if self.said.len() < 500 && !self.said.contains(&text) { (self.say)(&text); self.said.insert(text); } }
 
-    /// Everything that was given to the GPU so far.
-    pub fn ticket(&self) -> Ticket { Ticket { vulkan: self.vulkan.clone(), value: self.last, late: self.late.clone() } }
+    /// All work so far. It is only done after `send`.
+    pub fn ticket(&self) -> Ticket { Ticket { vulkan: self.vulkan.clone(), value: self.last + self.now.is_some() as u64, late: self.late.clone() } }
 
-    /// Does this work. It is on its way to the GPU when this returns.
+    /// Does this work. It is on its way to the GPU at the latest after `send`, which has to follow when nothing more comes at once.
     pub fn work(&mut self, mac: &dyn Mac, work: &Work) {
         for u in work.uses.iter().filter(|u| u.changed) { self.changed(work.task, u.object); }
         self.go(mac, work.task, |g| {
@@ -234,20 +237,27 @@ impl Renderer {
 
     fn go(&mut self, mac: &dyn Mac, task: u32, what: impl FnOnce(&mut Go)) {
         // The counter of a GPU that is gone jumps to its end.
-        if unsafe { self.vulkan.dev.get_semaphore_counter_value(self.vulkan.done) }.map_or(true, |n| n > self.last) { self.vulkan.lost.store(true, Relaxed); }
+        if self.now.is_none() && unsafe { self.vulkan.dev.get_semaphore_counter_value(self.vulkan.done) }.map_or(true, |n| n > self.last) { self.vulkan.lost.store(true, Relaxed); }
         if self.vulkan.lost.load(Relaxed) && !self.recover() { return; }
         self.turn += 1;
-        let frame = match self.frame() { Ok(f) => f, Err(e) => return self.say(e) };
+        let (frame, works, since) = match self.now.take() { Some(n) => n, None => match self.frame() { Ok(f) => (f, 0, Instant::now()), Err(e) => return self.say(e) } };
         let mut g = Go { v: self.vulkan.clone(), r: self, mac, f: frame, task, drawing: false, unsettled: true, query: None, asked: vec![], back: vec![], late: vec![] };
         let start = times::start();
         what(&mut g);
         g.outside();
-        // What the GPU wrote is there for the Mac when the ticket says that it's done.
-        let see = [vk::MemoryBarrier2::default().src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS).src_access_mask(vk::AccessFlags2::MEMORY_WRITE).dst_stage_mask(vk::PipelineStageFlags2::HOST).dst_access_mask(vk::AccessFlags2::HOST_READ)];
-        unsafe { g.v.dev.cmd_pipeline_barrier2(g.f.cmd, &vk::DependencyInfo::default().memory_barriers(&see)); }
         let (f, late) = (g.f, g.late);
         times::end(Stage::Record, start);
-        match self.submit(f) { Ok(()) => self.late.lock().unwrap().extend(late.into_iter().map(|l| Arc::new(Late { value: self.last, ..l }))), Err(e) => self.say(e) }
+        self.late.lock().unwrap().extend(late.into_iter().map(|l| Arc::new(Late { value: self.last + 1, ..l })));
+        let full = works + 1 >= TOGETHER.0 || since.elapsed() >= TOGETHER.1 || f.asked > 0;   // each piece of work may count pixels `QUERIES` times
+        self.now = Some((f, works + 1, since));
+        if full { self.send(); }
+    }
+
+    /// Gives the GPU what is ready.
+    pub fn send(&mut self) {
+        let Some((f, ..)) = self.now.take() else { return };
+        // Its tickets would never be done, so this GPU counts as gone.
+        if let Err(e) = self.submit(f) { self.vulkan.lost.store(true, Relaxed); self.say(e); }
     }
 
     fn frame(&mut self) -> Result<Frame> {
@@ -264,6 +274,9 @@ impl Renderer {
 
     fn submit(&mut self, mut f: Frame) -> Result<()> { unsafe {
         let (v, start) = (self.vulkan.clone(), times::start());
+        // What the GPU wrote is there for the Mac when the ticket says that it's done.
+        let see = [vk::MemoryBarrier2::default().src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS).src_access_mask(vk::AccessFlags2::MEMORY_WRITE).dst_stage_mask(vk::PipelineStageFlags2::HOST).dst_access_mask(vk::AccessFlags2::HOST_READ)];
+        v.dev.cmd_pipeline_barrier2(f.cmd, &vk::DependencyInfo::default().memory_barriers(&see));
         if f.clock != vk::QueryPool::null() { v.dev.cmd_write_timestamp2(f.cmd, vk::PipelineStageFlags2::BOTTOM_OF_PIPE, f.clock, 1); }
         v.dev.end_command_buffer(f.cmd).map_err(|e| v.wrong("a list of commands", e))?;
         f.value = self.last + 1;
@@ -289,7 +302,7 @@ impl Renderer {
             let before = self.kept.iter().filter_map(|(k, s)| match &s.what { Kept::Buffer(b) if b.address <= at => Some((at - b.address, b.len, k)), _ => None }).min();
             self.say(format!("something wrong was done at address {at:#x}{}", before.map_or(String::new(), |(past, len, k)| format!(": {past:#x} from the start of buffer {} of task {}, which has {len:#x} bytes", k.1, k.0))));
         }
-        (self.screen, self.late) = (None, Default::default());
+        (self.screen, self.late, self.now) = (None, Default::default(), None);
         (self.flying.clear(), self.spare.clear(), self.kept.clear(), self.pictures.clear(), self.samplers.clear(), self.open.clear(), self.lists.clear());
         let (all, why) = Vulkan::all();
         let Some(v) = all.iter().find(|v| v.name == self.vulkan.name).or(all.first()).cloned() else { self.say(format!("no GPU: {}", why.join("; "))); return false };
@@ -386,6 +399,8 @@ impl Renderer {
 
     /// What macOS asks about a compute pipeline: most threads in a group, threads that run together, bytes of group memory that the shader has itself.
     pub fn about_pipeline(&mut self, mac: &dyn Mac, task: u32, number: u32) -> [u32; 3] {
+        // A shader can take long.
+        self.send();
         self.look_ahead(mac, task);
         let most = self.vulkan.limits.max_compute_work_group_invocations.min(1024);
         let own = match self.kept.get(&(task, number)).map(|s| &s.what) { Some(Kept::Compute(p)) => match p.parts() { Ok(p) => p.main.shader.group_memory, Err(e) => { let e = e.clone(); self.say(e); 0 } }, _ => 0 };

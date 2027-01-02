@@ -106,7 +106,7 @@ impl Lab {
         w
     }
     fn run(&mut self, task: u32, changed: &[u32], passes: &[Pass]) { let w = self.order(task, changed, passes); self.r.work(&self.mac, &Work::read(&w).unwrap()); self.wait(); }
-    fn wait(&self) { self.r.ticket().wait(&|at, b| self.mac.put(at as usize, b)); }
+    fn wait(&mut self) { self.r.send(); self.r.ticket().wait(&|at, b| self.mac.put(at as usize, b)); }
     /// Nothing was refused and Vulkan has nothing to say.
     fn fine(&self) { assert_eq!(*self.log.lock().unwrap(), [""; 0]); quiet(); }
     /// What the GPU drew, in the Mac's memory.
@@ -319,6 +319,22 @@ fn renews_managed_buffers() {
         assert_eq!(l.mac.get(back, PAGE), [0; PAGE]);
         l.r.work(&l.mac, &Work { task: 1, uses: vec![Use { object: into, changed: false, written: false, wanted: true }], pieces: vec![] }); l.wait();
         assert_eq!(l.mac.get(back, PAGE), [2; PAGE]);
+        l.fine();
+    });
+}
+
+/// Pieces of work go to the GPU together, and each still sees what the one before wrote.
+#[test]
+fn bundles_work() {
+    each(|l| {
+        let (b, at) = l.mac.buffer(&bytes(&[7; 1024]));
+        l.mac.put(at + 4, &[0; 4092]);
+        for n in 0..100 {
+            let w = l.order(1, &[], &[Pass::new(2).add(0x12d, &[b, b, n * 16, 0, n * 16 + 16, 0, 4, 0])]);
+            l.r.work(&l.mac, &Work::read(&w).unwrap());
+        }
+        l.wait();
+        assert_eq!((1..=100).map(|n| l.mac.get32(at + n * 16, 1)[0]).collect::<Vec<_>>(), [7; 100]);
         l.fine();
     });
 }

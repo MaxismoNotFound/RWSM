@@ -54,7 +54,7 @@ RWSM runs macOS in a hidden virtual machine and shows Mac apps as Windows window
 
 ### Status
 
-The latest release is [0.3.1](https://github.com/MaxismoNotFound/RWSM/releases/tag/v0.3.1). RWSM is still in active development.
+The latest release is [0.3.2](https://github.com/MaxismoNotFound/RWSM/releases/tag/v0.3.2). RWSM is still in active development.
 
 What works:
 
@@ -64,6 +64,10 @@ What works:
 * macOS runs at the refresh rate of Windows' main display. With a dedicated graphics card, covered app windows keep drawing.
 * Mac mode (the whole Mac desktop in one window), sleep and wake, and your Windows drives inside macOS.
 * The Mac's appearance from RWSM's settings: light or dark, Liquid Glass, accent color, icon style, wallpaper and more. Changes made while macOS is off are applied when it runs again.
+
+New in 0.3.2:
+
+* Smoother glass effects: with Reduce transparency off, windows such as Icon Composer's with a background move with fewer stutters.
 
 New in 0.3.1:
 
@@ -138,7 +142,7 @@ rustup target add x86_64-apple-darwin
 ```
 
 ```powershell
-.\packaging\build-release.ps1 -Version 0.3.1
+.\packaging\build-release.ps1 -Version 0.3.2
 ```
 
 Keep the path of RWSM's folder to 58 characters or fewer (move the release folder out of the repository if needed); setup stops otherwise.

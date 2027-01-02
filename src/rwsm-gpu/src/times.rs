@@ -3,11 +3,11 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-/// `Kick`: from macOS's word to the thread that takes the commands. `Ahead`: looking for new pipelines. `Objects`: comparing objects with macOS's descriptions. `Copy`: buffers brought up to date. `Record`: a list of commands, with `Objects` and `Copy`. `Submit`: giving it to Vulkan. `Gpu`: the GPU's own time. `Done`: from `Submit` until macOS is told. `Screen`: from macOS's order to show a picture until it is there for the service.
+/// `Kick`: from macOS's word to the thread that takes the commands. `Ahead`: looking for new pipelines. `Objects`: comparing objects with macOS's descriptions. `Copy`: buffers brought up to date. `Record`: a list of commands, with `Objects` and `Copy`. `Submit`: giving it to Vulkan. `Gpu`: the GPU's own time. `Done`: from `Submit` until macOS is told. `Screen`: from macOS's order to show a picture until it is there for the service. `Gap`: from one picture to the next.
 #[derive(Clone, Copy)]
-pub enum Stage { Kick, Ahead, Objects, Copy, Record, Submit, Gpu, Done, Screen }
-const NAMES: [&str; 9] = ["kick", "ahead", "objects", "copy", "record", "submit", "gpu", "done", "screen"];
-static TIMES: [[AtomicU64; 3]; 9] = [const { [const { AtomicU64::new(0) }; 3] }; 9];
+pub enum Stage { Kick, Ahead, Objects, Copy, Record, Submit, Gpu, Done, Screen, Gap }
+const NAMES: [&str; 10] = ["kick", "ahead", "objects", "copy", "record", "submit", "gpu", "done", "screen", "gap"];
+static TIMES: [[AtomicU64; 3]; 10] = [const { [const { AtomicU64::new(0) }; 3] }; 10];
 
 pub fn on() -> bool { static ON: OnceLock<bool> = OnceLock::new(); *ON.get_or_init(|| std::env::var_os("RWSM_TIMES").is_some()) }
 pub fn start() -> Option<Instant> { on().then(Instant::now) }

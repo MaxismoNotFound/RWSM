@@ -1,7 +1,7 @@
 //! The PC's GPU: the Vulkan device, its memory, and buffers and images that clean up after themselves.
 use crate::formats::{Class, Format, A8};
 use crate::state::Texture;
-use crate::Result;
+use crate::{fail, Result};
 use ash::vk;
 use std::any::Any;
 use std::ptr::null_mut as null;
@@ -29,7 +29,8 @@ unsafe impl Sync for Room {}
 pub struct Vulkan {
     pub name: String, /** A graphics card, not the processor's own GPU. */ pub card: bool, _entry: ash::Entry, instance: ash::Instance, physical: vk::PhysicalDevice, pub dev: ash::Device, pub queue: vk::Queue, pub family: u32, memory: vk::PhysicalDeviceMemoryProperties, host: ash::ext::external_memory_host::Device,
     /// Counts the finished work.
-    pub done: vk::Semaphore, pub cache: vk::PipelineCache, pub limits: vk::PhysicalDeviceLimits, pub threads_together: u32,
+    pub done: vk::Semaphore, pub cache: vk::PipelineCache, pub limits: vk::PhysicalDeviceLimits, pub threads_together: u32, /// Most bytes of a buffer.
+    most: u64,
     /// What not every GPU can: an empty descriptor, only alpha as a format, numbers that change every few instances.
     pub empty: bool, a8: bool, pub divisor: bool,
     pieces: Mutex<Vec<Piece>>, features: Mutex<HashMap<vk::Format, vk::FormatFeatureFlags>>, pub lost: AtomicBool, fault: Option<ash::ext::device_fault::Device>,
@@ -77,8 +78,8 @@ impl Vulkan {
     } }
 
     unsafe fn open(entry: &ash::Entry, instance: ash::Instance, physical: vk::PhysicalDevice, messenger: Option<(ash::ext::debug_utils::Instance, vk::DebugUtilsMessengerEXT)>) -> Result<Vulkan> {
-        let (mut host, mut v11) = (vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default(), vk::PhysicalDeviceVulkan11Properties::default());
-        let mut about = vk::PhysicalDeviceProperties2::default().push_next(&mut host).push_next(&mut v11);
+        let (mut host, mut v11, mut v13) = (vk::PhysicalDeviceExternalMemoryHostPropertiesEXT::default(), vk::PhysicalDeviceVulkan11Properties::default(), vk::PhysicalDeviceVulkan13Properties::default());
+        let mut about = vk::PhysicalDeviceProperties2::default().push_next(&mut host).push_next(&mut v11).push_next(&mut v13);
         instance.get_physical_device_properties2(physical, &mut about);
         let (limits, version) = (about.properties.limits, about.properties.api_version);
         let card = about.properties.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
@@ -122,7 +123,7 @@ impl Vulkan {
         let mut counts = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
         let done = dev.create_semaphore(&vk::SemaphoreCreateInfo::default().push_next(&mut counts), None).map_err(|e| format!("{name}: {e}"))?;
         let cache = dev.create_pipeline_cache(&Default::default(), None).unwrap_or_default();
-        Ok(Vulkan { name, card, _entry: entry.clone(), physical, queue: dev.get_device_queue(family as u32, 0), family: family as u32, memory: instance.get_physical_device_memory_properties(physical), host: ash::ext::external_memory_host::Device::new(&instance, &dev), done, cache, limits, threads_together, empty, a8, divisor, pieces: Default::default(), features: Default::default(), lost: AtomicBool::new(false), fault: (faults.device_fault != 0).then(|| ash::ext::device_fault::Device::new(&instance, &dev)), messenger, instance, dev })
+        Ok(Vulkan { name, card, _entry: entry.clone(), physical, queue: dev.get_device_queue(family as u32, 0), family: family as u32, memory: instance.get_physical_device_memory_properties(physical), host: ash::ext::external_memory_host::Device::new(&instance, &dev), done, cache, limits, threads_together, most: v13.max_buffer_size, empty, a8, divisor, pieces: Default::default(), features: Default::default(), lost: AtomicBool::new(false), fault: (faults.device_fault != 0).then(|| ash::ext::device_fault::Device::new(&instance, &dev)), messenger, instance, dev })
     }
 
     /// An error as text. A GPU that is gone is remembered.
@@ -211,6 +212,7 @@ const USES: vk::BufferUsageFlags = vk::BufferUsageFlags::from_raw(vk::BufferUsag
 
 impl Buffer {
     pub fn new(v: &Arc<Vulkan>, len: u64, place: Where) -> Result<Buffer> { unsafe {
+        if len > v.most { fail!("a buffer of {len:#x} bytes") }
         let raw = v.dev.create_buffer(&vk::BufferCreateInfo::default().size(len).usage(USES), None).map_err(|e| v.wrong("a buffer", e))?;
         let need = v.dev.get_buffer_memory_requirements(raw);
         use vk::MemoryPropertyFlags as P;

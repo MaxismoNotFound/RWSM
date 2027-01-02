@@ -364,6 +364,7 @@ fn windows(vm: &Arc<Runtime>, root: &Path) {
     let compositor = Arc::new(Compositor::new());
     let streamer = Streamer::new(root.into(), compositor.clone());
     compositor.start(streamer.clone()).expect("compositor");
+    streamer.set_desktop_mode(false);   // a run that failed leaves it on
     streamer.start();
     let wait = |what: &str, limit: u64, done: &dyn Fn() -> bool| { let start = Instant::now(); while !done() { assert!(start.elapsed() < seconds(limit), "{what}: {}", streamer.status_json()); sleep(Duration::from_millis(1)); } start.elapsed().as_secs_f64() * 1e3 };
     wait("the desktop", 120, &|| streamer.desktop_ready());
@@ -410,6 +411,8 @@ fn windows(vm: &Arc<Runtime>, root: &Path) {
     // In desktop mode a new reporter leaves the wallpaper alone; app windows get the flat one back.
     let wallpaper = |set: &str| ssh::exec(root, &format!("osascript -l JavaScript -e 'ObjC.import(\"AppKit\"); var w = $.NSWorkspace.sharedWorkspace, s = $.NSScreen.mainScreen; {set} ObjC.unwrap(w.desktopImageURLForScreen(s).lastPathComponent)'"), seconds(30)).expect("ssh").1.trim().to_string();
     streamer.set_desktop_mode(true);
+    // Where the desktop changes its size the reporter starts again, and puts a wallpaper of its own first.
+    let start = Instant::now(); while wallpaper("") == "backdrop.png" && start.elapsed() < seconds(5) { sleep(seconds(1) / 4); }
     wallpaper("w.setDesktopImageURLForScreenOptionsError($.NSURL.fileURLWithPath(\"/System/Library/Desktop Pictures/Sonoma.heic\"), s, $(), null);");
     let _ = ssh::exec(root, "pkill -f 'osascript -l JavaScript -$'", seconds(10));
     wait("the reporter's end", 20, &|| !streamer.watching());
@@ -477,6 +480,19 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("click") {
         let at = |n| std::env::args().nth(n).unwrap().parse::<i32>().unwrap();
         assert!(vm.qmp().click(at(2) * 32767 / 1920, at(3) * 32767 / 1080));
+        return;
+    }
+    // gate drag 900 451 1100 500 [seconds]: holds the button and goes round between two places on a screen of 1920 x 1080
+    if std::env::args().nth(1).as_deref() == Some("drag") {
+        let [x, y, x2, y2] = [2, 3, 4, 5].map(|n| std::env::args().nth(n).unwrap().parse::<f64>().unwrap());
+        let input = qmp::Session::new(vm.vm_dir().join("rwsm-in.sock"), vm.qmp());
+        let send = |events: serde_json::Value| input.execute(&serde_json::json!({ "execute": "input-send-event", "arguments": { "events": events } }).to_string(), seconds(2)).expect("input");
+        let to = |x: f64, y: f64| send(serde_json::json!([{ "type": "abs", "data": { "axis": "x", "value": (x * 32767.0 / 1920.0) as i32 } }, { "type": "abs", "data": { "axis": "y", "value": (y * 32767.0 / 1080.0) as i32 } }]));
+        let button = |down: bool| send(serde_json::json!([{ "type": "btn", "data": { "button": "left", "down": down } }]));
+        let (time, start) = (std::env::args().nth(6).map_or(8.0, |n| n.parse().unwrap()), Instant::now());
+        to(x, y); sleep(seconds(1) / 5); button(true); sleep(seconds(1) / 5);
+        while start.elapsed().as_secs_f64() < time { let (s, c) = (start.elapsed().as_secs_f64() * 3.0).sin_cos(); to(x + (x2 - x) * (1.0 - c) / 2.0, y + (y2 - y) * (1.0 + s) / 2.0); sleep(Duration::from_millis(4)); }
+        button(false);
         return;
     }
     // gate fault: what the service sees in the log

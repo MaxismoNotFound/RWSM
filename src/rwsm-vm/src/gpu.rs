@@ -167,7 +167,7 @@ impl Gpu {
             }
         }).map_err(|e| e.to_string())?;
         let gpu = Arc::downgrade(&gpu);
-        std::thread::Builder::new().name("gpu finished".into()).spawn(move || for (which, ticket, picture, since) in wait {
+        std::thread::Builder::new().name("gpu finished".into()).spawn(move || { let mut shown = None; for (which, ticket, picture, since) in wait {
             if let Some(t) = ticket {
                 if let Some(g) = gpu.upgrade() { g.now(1, Some(which)); }
                 // The machine is there as long as something in it isn't finished.
@@ -176,11 +176,11 @@ impl Gpu {
             }
             let Some(g) = gpu.upgrade() else { return };
             g.now(1, None);
-            if let Some((size, changed)) = picture { g.screen.shown(size, changed.bits()); times::end(Stage::Screen, since); }
+            if let Some((size, changed)) = picture { g.screen.shown(size, changed.bits()); times::end(Stage::Screen, since); times::end(Stage::Gap, shown); shown = times::start(); }
             g.finish(which.channel, which.number);
             times::end(Stage::Done, since);
             g.waiting.lock().unwrap()[which.channel as usize] -= 1;
-        }).map_err(|e| e.to_string())?;
+        } }).map_err(|e| e.to_string())?;
         Ok(f)
     }
 
@@ -292,6 +292,7 @@ impl Worker {
                 for c in Self::unread(&gpu, &m) { self.commands(&gpu, &m, c, None); }
                 (looked, unsure) = (Instant::now(), channel.is_ok());
             }
+            self.renderer.send();
         }
     }
 

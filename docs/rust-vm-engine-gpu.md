@@ -352,7 +352,7 @@ Found by running them: Vulkan leaves the signed remainder (`OpSRem`) open for ne
 
 In `src/rwsm-gpu/src`: `render` (what the engine calls, memory, textures), `draw` (passes, draws, compute), `copy`, `pipeline`, `state` (macOS's objects), `formats`, `vulkan`. The engine is behind the trait `Mac`, so the tests run it with a made-up Mac.
 
-**Threads.** A processor of the Mac only wakes the engine. One thread takes the commands in the order in which they come and gives them to the GPU, a second one waits for the GPU and then tells macOS what is finished, in order for each channel. Four more compile pipelines: `0x39` and `0x28` are the moments to look for new ones, before their first draw. A pipeline can be in the list a moment before its shader's memory is mapped; then it is looked at again.
+**Threads.** A processor of the Mac only wakes the engine. One thread takes the commands in the order in which they come and gives them to the GPU, a second one waits for the GPU and then tells macOS what is finished, in order for each channel. Giving a list of commands to the GPU takes longer than most pieces of work do, and a picture with glass has over 100 pieces. So up to 32 go into one list, which is sent at the latest when no command is left, or after the piece that ends more than 150 us after the first began (`TOGETHER` in `render.rs`). Four more compile pipelines: `0x39` and `0x28` are the moments to look for new ones, before their first draw. A pipeline can be in the list a moment before its shader's memory is mapped; then it is looked at again.
 
 **What is needed:** Vulkan 1.3, `VK_EXT_external_memory_host` with pages of 4 KB, addresses of buffers, small and large integers, 16-bit floats, counting semaphores, passes without objects. A GPU that lacks something is refused with a line that names it, and so is an older driver. The fastest kind of GPU is taken. When none is good enough, the engine ends at once with a line for the service, which goes on with compatible graphics (see "In RWSM").
 
@@ -420,7 +420,7 @@ Display n uses channel 5 + n and bit n of register `0x1014`. Command 1 gives the
 | 6 | display, picture, task |
 | 7 | display, task, picture, gamma table's address and length, entries, sum. Address 0: unchanged |
 
-The picture is a shared picture of task 0, three in turn. The GPU compares it with the one before and writes only the pixels that differ into the memory that the service shows, with a mark for each page of 4 KB (`rwsm-gpu/src/screen.rs`); the service then reads only those pages.
+The picture is a shared picture of task 0, three in turn. The GPU compares it with the one before in its own memory, then copies only the pieces of 64 pixels that differ into the memory that the service shows, with a mark for each page of 4 KB (`rwsm-gpu/src/screen.rs`); the service then reads only those pages. Comparing and writing in one step, pixel by pixel, kept the RTX busy for 4 ms of each picture when a window moved on the large desktop.
 
 **Refresh rate:** at each start the service writes the rate of Windows' main screen into `vm.toml` (`[display] refresh_rate`, 60 without it). The engine allows 30 to 500; 60 and 180 were tried, and macOS takes them at once, from the Hz field above and the vertical sync event sent as often. Compatible graphics stay at 60. A change of Windows' rate counts from the next start.
 

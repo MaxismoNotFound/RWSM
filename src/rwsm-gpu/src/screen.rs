@@ -1,4 +1,5 @@
-//! The screen's picture on its way to the service: the GPU compares it with the one before and writes only the pixels that differ into the shared memory, so that neither side has to read all of it 180 times a second.
+//! The screen's picture on its way to the service: the GPU compares it with the one before and writes only what differs into the shared memory, so that neither side has to read all of it 180 times a second.
+//! Two steps, because the shared memory is the PC's: written pixel by pixel it kept the GPU busy for 4 ms when a window moved, and macOS's drawing waited. So the first step stays in the GPU's memory, and the second copies pieces of 64 pixels.
 use crate::spirv::{op, place, Module};
 use crate::vulkan::{Buffer, Vulkan, Where, Window};
 use crate::{fail, Result};
@@ -8,6 +9,8 @@ use std::sync::Arc;
 const PAGE: u64 = 4096;
 /// Pixels that one group compares. Every GPU can do this many, and a page has four times as many.
 const GROUP: u32 = 256;
+/// Bytes that are copied together.
+const PART: u64 = 256;
 
 /// The pages that a picture changed. The GPU has to be done with it.
 pub struct Changed { pages: Arc<Buffer>, number: u32 }
@@ -16,28 +19,29 @@ impl Changed {
     pub fn bits(&self) -> impl Iterator<Item = bool> + '_ { self.pages.bytes().chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap()).wrapping_sub(self.number) as i32 >= 0) }
 }
 
-/// `before`: the last picture. `to`: what the service reads. `pages`: for each page the number of the last picture that changed it.
-pub struct Screen { vulkan: Arc<Vulkan>, set: vk::DescriptorSetLayout, layout: vk::PipelineLayout, pipeline: vk::Pipeline, before: Buffer, to: Buffer, pages: Arc<Buffer>, at: usize, number: u32 }
+/// `before`: the last picture. `to`: what the service reads. `pages`: for each page the number of the last picture that changed it, `marks` the same for each `PART` in the GPU's memory.
+pub struct Screen { vulkan: Arc<Vulkan>, set: vk::DescriptorSetLayout, layout: vk::PipelineLayout, pipelines: Vec<vk::Pipeline>, before: Buffer, marks: Buffer, to: Buffer, pages: Arc<Buffer>, at: usize, number: u32 }
 
 impl Screen {
     pub fn new(v: &Arc<Vulkan>, to: Window) -> Result<Screen> { unsafe {
         let (at, len) = (to.at as usize, to.len);
         if !len.is_multiple_of(PAGE) || len / 4 / GROUP as u64 > v.limits.max_compute_work_group_count[0] as u64 { fail!("a screen of {len} bytes") }
         let pages = Arc::new(Buffer::new(v, len / PAGE * 4, Where::Pc)?);
-        let (before, to) = (Buffer::new(v, len, Where::Gpu)?, Buffer::on(v, to)?);
-        let code = shader();
-        let module = v.dev.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None).map_err(|e| v.wrong("the screen's shader", e))?;
-        let push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).size(40)];
+        let (before, marks, to) = (Buffer::new(v, len, Where::Gpu)?, Buffer::new(v, len / PART * 4, Where::Gpu)?, Buffer::on(v, to)?);
+        let push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).size(48)];
         let picture = [vk::DescriptorSetLayoutBinding::default().descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).descriptor_count(1).stage_flags(vk::ShaderStageFlags::COMPUTE)];
         let set = v.dev.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&picture), None).unwrap_or_default();
         let layout = v.dev.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&[set]).push_constant_ranges(&push), None).unwrap_or_default();
-        let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(c"main");
-        let made = v.dev.create_compute_pipelines(v.cache, &[vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout)], None);
-        v.dev.destroy_shader_module(module, None);
-        match made {
-            Ok(p) => Ok(Screen { vulkan: v.clone(), set, layout, pipeline: p[0], before, to, pages, at, number: 0 }),
-            Err(e) => { v.dev.destroy_pipeline_layout(layout, None); v.dev.destroy_descriptor_set_layout(set, None); Err(v.wrong("the screen's pipeline", e.1)) }
+        // From here on it cleans up after itself.
+        let mut s = Screen { vulkan: v.clone(), set, layout, pipelines: vec![], before, marks, to, pages, at, number: 0 };
+        for code in [compare(), copy()] {
+            let module = v.dev.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None).map_err(|e| v.wrong("the screen's shader", e))?;
+            let stage = vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(module).name(c"main");
+            let made = v.dev.create_compute_pipelines(v.cache, &[vk::ComputePipelineCreateInfo::default().stage(stage).layout(layout)], None);
+            v.dev.destroy_shader_module(module, None);
+            s.pipelines.push(made.map_err(|e| v.wrong("the screen's pipeline", e.1))?[0]);
         }
+        Ok(s)
     } }
 
     /// Whether it writes to this memory.
@@ -53,46 +57,76 @@ impl Screen {
         // The first one counts as changed everywhere.
         self.number = self.number.wrapping_add(1);
         let first = self.number == 1;
-        let push: Vec<u8> = [self.before.address, self.to.address, self.pages.address].iter().flat_map(|a| a.to_le_bytes()).chain([self.number, first as u32, size[0], size[1]].iter().flat_map(|n| n.to_le_bytes())).collect();
+        let push: Vec<u8> = [self.before.address, self.to.address, self.pages.address, self.marks.address].iter().flat_map(|a| a.to_le_bytes()).chain([self.number, first as u32, size[0], size[1]].iter().flat_map(|n| n.to_le_bytes())).collect();
         unsafe {
             let image = [vk::DescriptorImageInfo::default().image_view(view).image_layout(vk::ImageLayout::GENERAL)];
             d.update_descriptor_sets(&[vk::WriteDescriptorSet::default().dst_set(set).descriptor_type(vk::DescriptorType::SAMPLED_IMAGE).image_info(&image)], &[]);
-            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipeline);
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipelines[0]);
             d.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, self.layout, 0, &[set], &[]);
             d.cmd_push_constants(cmd, self.layout, vk::ShaderStageFlags::COMPUTE, 0, &push);
             d.cmd_dispatch(cmd, (self.to.len / 4 / GROUP as u64) as u32, 1, 1);
+            let first = [vk::MemoryBarrier2::default().src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER).src_access_mask(vk::AccessFlags2::SHADER_WRITE).dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER).dst_access_mask(vk::AccessFlags2::SHADER_READ)];
+            d.cmd_pipeline_barrier2(cmd, &vk::DependencyInfo::default().memory_barriers(&first));
+            d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipelines[1]);
+            d.cmd_dispatch(cmd, (self.to.len / PAGE) as u32, 1, 1);
         }
         Ok(Changed { pages: self.pages.clone(), number: self.number })
     }
 }
-impl Drop for Screen { fn drop(&mut self) { unsafe { self.vulkan.dev.destroy_pipeline(self.pipeline, None); self.vulkan.dev.destroy_pipeline_layout(self.layout, None); self.vulkan.dev.destroy_descriptor_set_layout(self.set, None); } } }
+impl Drop for Screen { fn drop(&mut self) { unsafe { for p in &self.pipelines { self.vulkan.dev.destroy_pipeline(*p, None); } self.vulkan.dev.destroy_pipeline_layout(self.layout, None); self.vulkan.dev.destroy_descriptor_set_layout(self.set, None); } } }
 
-/// For each pixel, in lines of the picture's width: `if (i / width < height && (now[i] != before[i] || first)) { to[i] = before[i] = now[i]; pages[i / 1024] = number; }`
-fn shader() -> Vec<u32> {
-    const PUSH: u32 = 9;
-    let mut m = Module::default();
-    m.capabilities.extend([1, 5347]);
-    m.modes.push(vec![17, GROUP, 1, 1]);
-    let (int, long, bool) = (m.int(32), m.int(64), m.bool());
-    let three = m.vector(int, 3);
-    let index = m.global(place::INPUT, three);
-    m.decorate(index, 11, &[28]);   // the number of the thread among all
-    let block = m.own_ty(op::TYPE_STRUCT, &[long, long, long, int, int, int, int]);
-    m.decorate(block, 2, &[]);
-    for (n, at) in [0, 8, 16, 24, 28, 32, 36].into_iter().enumerate() { m.decorate_member(block, n as u32, 35, &[at]); }
-    let push = m.global(PUSH, block);
-    let given = |m: &mut Module, n: u32, ty: u32| { let (n, p) = (m.u32(n), m.pointer(PUSH, ty)); let at = m.make(op::ACCESS_CHAIN, p, &[push, n]); m.make(op::LOAD, ty, &[at]) };
-    let all = m.load(index);
-    let i = m.make(op::EXTRACT, int, &[all, 0]);
-    let pointer = m.pointer(place::ADDRESS, int);
-    let word = |m: &mut Module, list: u32, i: u32| {
-        let (from, i, four) = (given(m, list, long), m.make(op::U_CONVERT, long, &[i]), m.u64(4));
-        let far = m.make(op::I_MUL, long, &[i, four]);
-        let at = m.make(op::I_ADD, long, &[from, far]);
-        m.make(op::U_TO_POINTER, pointer, &[at])
-    };
-    const ALIGNED: [u32; 2] = [2, 4];
-    let (width, height) = (given(&mut m, 5, int), given(&mut m, 6, int));
+/// A shader with groups of `GROUP` threads, and what both steps need.
+struct Step { m: Module, int: u32, long: u32, bool: u32, push: u32, /// The number of the thread among all.
+    i: u32 }
+impl Step {
+    fn new() -> Step {
+        let mut m = Module::default();
+        m.capabilities.extend([1, 5347]);
+        m.modes.push(vec![17, GROUP, 1, 1]);
+        let (int, long, bool) = (m.int(32), m.int(64), m.bool());
+        let three = m.vector(int, 3);
+        let index = m.global(place::INPUT, three);
+        m.decorate(index, 11, &[28]);
+        let block = m.own_ty(op::TYPE_STRUCT, &[long, long, long, long, int, int, int, int]);
+        m.decorate(block, 2, &[]);
+        for (n, at) in [0, 8, 16, 24, 32, 36, 40, 44].into_iter().enumerate() { m.decorate_member(block, n as u32, 35, &[at]); }
+        let push = m.global(PUSH, block);
+        let all = m.load(index);
+        let i = m.make(op::EXTRACT, int, &[all, 0]);
+        Step { m, int, long, bool, push, i }
+    }
+    fn given(&mut self, n: u32, ty: u32) -> u32 { let (n, p) = (self.m.u32(n), self.m.pointer(PUSH, ty)); let at = self.m.make(op::ACCESS_CHAIN, p, &[self.push, n]); self.m.make(op::LOAD, ty, &[at]) }
+    fn number(&mut self, n: u32) -> u32 { let int = self.int; self.given(n, int) }
+    /// Where number `i` of a list is, each of `bytes` and type `ty`.
+    fn place(&mut self, list: u32, i: u32, ty: u32, bytes: u64) -> u32 {
+        let (long, from) = (self.long, self.given(list, self.long));
+        let (i, each, pointer) = (self.m.make(op::U_CONVERT, long, &[i]), self.m.u64(bytes), self.m.pointer(place::ADDRESS, ty));
+        let far = self.m.make(op::I_MUL, long, &[i, each]);
+        let at = self.m.make(op::I_ADD, long, &[from, far]);
+        self.m.make(op::U_TO_POINTER, pointer, &[at])
+    }
+    fn when(&mut self, yes: u32, what: impl FnOnce(&mut Step)) {
+        let (then, end) = (self.m.id(), self.m.id());
+        self.m.step(op::SELECTION_MERGE, &[end, 0]);
+        self.m.step(op::BRANCH_CONDITIONAL, &[yes, then, end]);
+        self.m.step(op::LABEL, &[then]);
+        what(self);
+        self.m.step(op::BRANCH, &[end]);
+        self.m.step(op::LABEL, &[end]);
+    }
+    fn finish(mut self) -> Vec<u32> { self.m.step(op::RETURN, &[]); self.m.finish(5) }
+}
+const PUSH: u32 = 9;
+/// The places of what `show` hands over.
+const BEFORE: u32 = 0; const TO: u32 = 1; const PAGES: u32 = 2; const MARKS: u32 = 3; const NUMBER: u32 = 4; const FIRST: u32 = 5; const WIDTH: u32 = 6; const HEIGHT: u32 = 7;
+const ALIGNED: [u32; 2] = [2, 4];
+
+/// For each pixel, in lines of the picture's width: `if (i / width < height && (now[i] != before[i] || first)) { before[i] = now[i]; marks[i / 64] = number; }`
+fn compare() -> Vec<u32> {
+    let mut s = Step::new();
+    let (int, bool, i) = (s.int, s.bool, s.i);
+    let (width, height) = (s.number(WIDTH), s.number(HEIGHT));
+    let m = &mut s.m;
     let y = m.make(op::U_DIV, int, &[i, width]);
     let lines = m.make(op::I_MUL, int, &[y, width]);
     let x = m.make(op::I_SUB, int, &[i, lines]);
@@ -104,24 +138,40 @@ fn shader() -> Vec<u32> {
     let (picture, at, level) = (m.load(picture), m.make(op::COMPOSITE, two, &[x, y]), m.u32(0));
     let texel = m.make(op::FETCH, four, &[picture, at, 2, level]);
     let new = m.make(op::EXTRACT, int, &[texel, 0]);
-    let before = word(&mut m, 0, i);
-    let old = m.make(op::LOAD, int, &[before, ALIGNED[0], ALIGNED[1]]);
-    let (first, zero) = (given(&mut m, 4, int), m.u32(0));
-    let (differs, first) = (m.make(op::I_NOT_EQUAL, bool, &[new, old]), m.make(op::I_NOT_EQUAL, bool, &[first, zero]));
-    let write = m.make(op::LOGICAL_OR, bool, &[differs, first]);
-    let write = m.make(op::LOGICAL_AND, bool, &[write, inside]);
-    let (yes, end) = (m.id(), m.id());
-    m.step(op::SELECTION_MERGE, &[end, 0]);
-    m.step(op::BRANCH_CONDITIONAL, &[write, yes, end]);
-    m.step(op::LABEL, &[yes]);
-    let ten = m.u32(10);
-    let page = m.make(op::SHIFT_RIGHT, int, &[i, ten]);
-    let (to, mark, number) = (word(&mut m, 1, i), word(&mut m, 2, page), given(&mut m, 3, int));
-    for (at, what) in [(before, new), (to, new), (mark, number)] { m.step(op::STORE, &[at, what, ALIGNED[0], ALIGNED[1]]); }
-    m.step(op::BRANCH, &[end]);
-    m.step(op::LABEL, &[end]);
-    m.step(op::RETURN, &[]);
-    m.finish(5)
+    let before = s.place(BEFORE, i, int, 4);
+    let (old, first, zero) = (s.m.make(op::LOAD, int, &[before, ALIGNED[0], ALIGNED[1]]), s.number(FIRST), s.m.u32(0));
+    let (differs, first) = (s.m.make(op::I_NOT_EQUAL, bool, &[new, old]), s.m.make(op::I_NOT_EQUAL, bool, &[first, zero]));
+    let write = s.m.make(op::LOGICAL_OR, bool, &[differs, first]);
+    let write = s.m.make(op::LOGICAL_AND, bool, &[write, inside]);
+    s.when(write, |s| {
+        let six = s.m.u32(6);
+        let part = s.m.make(op::SHIFT_RIGHT, int, &[i, six]);
+        let (mark, number) = (s.place(MARKS, part, int, 4), s.number(NUMBER));
+        for (at, what) in [(before, new), (mark, number)] { s.m.step(op::STORE, &[at, what, ALIGNED[0], ALIGNED[1]]); }
+    });
+    s.finish()
+}
+
+/// For each 4 pixels, a group for each page: `if (marks[i / 16] == number && i * 4 < width * height) { to[i] = before[i]; if (i % 16 == 0) pages[i / 256] = number; }`
+fn copy() -> Vec<u32> {
+    let mut s = Step::new();
+    let (int, bool, i) = (s.int, s.bool, s.i);
+    let (eight, four, pixels) = (s.m.u32(8), s.m.u32(4), s.m.vector(int, 4));
+    let part = s.m.make(op::SHIFT_RIGHT, int, &[i, four]);
+    let (mark, number, width, height) = (s.place(MARKS, part, int, 4), s.number(NUMBER), s.number(WIDTH), s.number(HEIGHT));
+    let mark = s.m.make(op::LOAD, int, &[mark, ALIGNED[0], ALIGNED[1]]);
+    let (same, pixel, all) = (s.m.make(op::I_EQUAL, bool, &[mark, number]), s.m.make(op::I_MUL, int, &[i, four]), s.m.make(op::I_MUL, int, &[width, height]));
+    let inside = s.m.make(op::U_LESS, bool, &[pixel, all]);
+    let write = s.m.make(op::LOGICAL_AND, bool, &[same, inside]);
+    s.when(write, |s| {
+        let (from, to) = (s.place(BEFORE, i, pixels, 16), s.place(TO, i, pixels, 16));
+        let now = s.m.make(op::LOAD, pixels, &[from, 2, 16]);
+        s.m.step(op::STORE, &[to, now, 2, 16]);
+        let start = s.m.make(op::SHIFT_LEFT, int, &[part, four]);
+        let once = s.m.make(op::I_EQUAL, bool, &[i, start]);
+        s.when(once, |s| { let page = s.m.make(op::SHIFT_RIGHT, int, &[i, eight]); let (at, number) = (s.place(PAGES, page, int, 4), s.number(NUMBER)); s.m.step(op::STORE, &[at, number, ALIGNED[0], ALIGNED[1]]); });
+    });
+    s.finish()
 }
 
 #[cfg(test)]
